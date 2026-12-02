@@ -11,6 +11,7 @@ let cursoFiltroActual = "TODOS";
 let cursoFiltroGastos = "TODOS";
 let padreViendoGastosActual = null;
 let padreViendoEstadoCuentaAdmin = null;
+let ordenPagosAdminActual = 'fecha_desc';
 
 const API_URL = "/api";
 const PRECIO_ADULTO = 101.00;
@@ -1874,6 +1875,42 @@ function inyectarNuevasFunciones() {
 
         adminPortal.insertAdjacentHTML('afterbegin', moduloGastosHTML);
     }
+
+    const moduloPagos = document.getElementById('admin-modulo-pagos');
+    if (moduloPagos && !document.getElementById('barra-orden-pagos')) {
+        const tablaModernPagos = moduloPagos.querySelector('.table-modern');
+        if (tablaModernPagos) {
+            const barraOrdenHTML = `
+                <div id="barra-orden-pagos" class="d-flex flex-wrap justify-content-end align-items-center gap-2 mb-3">
+                    <label for="select-orden-pagos" class="fw-bold text-secondary small mb-0">
+                        <i class="bi bi-sort-down me-1 text-primary"></i>Ordenar por:
+                    </label>
+                    <select id="select-orden-pagos" class="form-select form-select-sm border-primary fw-bold shadow-sm" style="width: auto; min-width: 240px;" onchange="cambiarOrdenPagos(this.value)">
+                        <option value="fecha_desc">Fecha (Más reciente primero)</option>
+                        <option value="fecha_asc">Fecha (Más antigua primero)</option>
+                        <option value="nombre_asc">Nombre (A - Z)</option>
+                        <option value="nombre_desc">Nombre (Z - A)</option>
+                    </select>
+                </div>
+            `;
+            tablaModernPagos.insertAdjacentHTML('beforebegin', barraOrdenHTML);
+        }
+
+        const thsPagos = moduloPagos.querySelectorAll('thead th');
+        if (thsPagos.length >= 3) {
+            thsPagos[0].style.cursor = 'pointer';
+            thsPagos[0].title = 'Clic para ordenar por Nombre';
+            thsPagos[0].innerHTML = `Nombre <i id="icono-orden-pagos-nombre" class="bi bi-arrow-down-up ms-1 text-muted"></i>`;
+            thsPagos[0].onclick = () => alternarOrdenColumnaPagos('nombre');
+
+            thsPagos[2].style.cursor = 'pointer';
+            thsPagos[2].title = 'Clic para ordenar por Fecha';
+            thsPagos[2].innerHTML = `Fecha <i id="icono-orden-pagos-fecha" class="bi bi-sort-numeric-down-alt ms-1 text-primary"></i>`;
+            thsPagos[2].onclick = () => alternarOrdenColumnaPagos('fecha');
+        }
+
+        actualizarIndicadoresOrdenPagos();
+    }
 }
 
 // LOGICA DE LECTURA DIRECTA DE EXCEL
@@ -2550,6 +2587,139 @@ async function eliminarGastoAdmin(id) {
     }
 }
 
+function obtenerNombrePagoAdmin(pago) {
+    const dU = usuariosBD.find(u => String(u.username) === String(pago.usuario));
+    return (dU && dU.nombre ? dU.nombre : String(pago.usuario || '')).trim();
+}
+
+function ordenarListaPagosAdmin(listaPagos) {
+    const copia = [...listaPagos];
+
+    copia.sort((a, b) => {
+        if (ordenPagosAdminActual === 'fecha_asc') {
+            const cmpFecha = compararFechasAsc(a, b);
+            if (cmpFecha !== 0) return cmpFecha;
+            return obtenerNombrePagoAdmin(a).localeCompare(obtenerNombrePagoAdmin(b), 'es', { sensitivity: 'base' });
+        }
+
+        if (ordenPagosAdminActual === 'nombre_asc') {
+            const cmpNombre = obtenerNombrePagoAdmin(a).localeCompare(obtenerNombrePagoAdmin(b), 'es', { sensitivity: 'base' });
+            if (cmpNombre !== 0) return cmpNombre;
+            return compararFechasDesc(a, b);
+        }
+
+        if (ordenPagosAdminActual === 'nombre_desc') {
+            const cmpNombre = obtenerNombrePagoAdmin(b).localeCompare(obtenerNombrePagoAdmin(a), 'es', { sensitivity: 'base' });
+            if (cmpNombre !== 0) return cmpNombre;
+            return compararFechasDesc(a, b);
+        }
+
+        const cmpFecha = compararFechasDesc(a, b);
+        if (cmpFecha !== 0) return cmpFecha;
+        return obtenerNombrePagoAdmin(a).localeCompare(obtenerNombrePagoAdmin(b), 'es', { sensitivity: 'base' });
+    });
+
+    return copia;
+}
+
+function actualizarIndicadoresOrdenPagos() {
+    const selectOrden = document.getElementById('select-orden-pagos');
+    if (selectOrden && selectOrden.value !== ordenPagosAdminActual) {
+        selectOrden.value = ordenPagosAdminActual;
+    }
+
+    const iconNombre = document.getElementById('icono-orden-pagos-nombre');
+    const iconFecha = document.getElementById('icono-orden-pagos-fecha');
+
+    if (iconNombre) {
+        if (ordenPagosAdminActual === 'nombre_asc') {
+            iconNombre.className = 'bi bi-sort-alpha-down ms-1 text-primary';
+        } else if (ordenPagosAdminActual === 'nombre_desc') {
+            iconNombre.className = 'bi bi-sort-alpha-up ms-1 text-primary';
+        } else {
+            iconNombre.className = 'bi bi-arrow-down-up ms-1 text-muted';
+        }
+    }
+
+    if (iconFecha) {
+        if (ordenPagosAdminActual === 'fecha_desc') {
+            iconFecha.className = 'bi bi-sort-numeric-down-alt ms-1 text-primary';
+        } else if (ordenPagosAdminActual === 'fecha_asc') {
+            iconFecha.className = 'bi bi-sort-numeric-up ms-1 text-primary';
+        } else {
+            iconFecha.className = 'bi bi-arrow-down-up ms-1 text-muted';
+        }
+    }
+}
+
+function cambiarOrdenPagos(criterio) {
+    ordenPagosAdminActual = criterio;
+    actualizarIndicadoresOrdenPagos();
+
+    let pagosParaRender = pagosGlobales;
+    if (cursoFiltroActual !== "TODOS") {
+        pagosParaRender = pagosGlobales.filter(p => {
+            const u = usuariosBD.find(x => String(x.username) === String(p.usuario));
+            return u && compararCursos(u.curso, cursoFiltroActual);
+        });
+    }
+
+    renderizarTablaPagosAdmin(pagosParaRender);
+}
+
+function alternarOrdenColumnaPagos(columna) {
+    if (columna === 'nombre') {
+        const nuevo = ordenPagosAdminActual === 'nombre_asc' ? 'nombre_desc' : 'nombre_asc';
+        cambiarOrdenPagos(nuevo);
+    } else if (columna === 'fecha') {
+        const nuevo = ordenPagosAdminActual === 'fecha_desc' ? 'fecha_asc' : 'fecha_desc';
+        cambiarOrdenPagos(nuevo);
+    }
+}
+
+function renderizarTablaPagosAdmin(pagosParaRender) {
+    const tp = document.getElementById('tabla-pagos');
+    if (!tp) return;
+
+    tp.innerHTML = '';
+    if (pagosParaRender.length === 0) {
+        tp.innerHTML = `<tr><td colspan="7" class="text-muted py-4">No hay pagos.</td></tr>`;
+        return;
+    }
+
+    const pagosOrdenados = ordenarListaPagosAdmin(pagosParaRender);
+
+    pagosOrdenados.forEach(p => {
+        const dU = usuariosBD.find(u => String(u.username) === String(p.usuario));
+
+        const btnV = p.tiene_voucher
+            ? `<button class="btn btn-sm btn-info text-white ms-2" onclick="abrirVoucher(${p.id})">Voucher</button>`
+            : '';
+
+        const btnA = p.estado === 'PENDIENTE'
+            ? `<button class="btn btn-sm btn-primary" onclick="validarPago(${p.id})">Aprobar</button>`
+            : '<i class="bi bi-check-circle-fill text-success fs-5"></i>';
+
+        const claseEstado = p.estado === 'VALIDADO' ? 'bg-success' : 'bg-warning text-dark';
+
+        let compMostrar = p.voucher;
+        if (compMostrar && compMostrar.includes('||')) {
+            compMostrar = compMostrar.replace('||', '-');
+        }
+
+        tp.innerHTML += `
+        <tr>
+            <td class="fw-bold text-start">${dU ? dU.nombre : p.usuario}<br><small class="text-muted">${dU ? dU.curso : ''}</small></td>
+            <td class="text-primary fw-bold">${p.usuario}</td>
+            <td>${p.fecha}</td>
+            <td>${compMostrar} ${btnV}</td>
+            <td class="fw-bold text-success">$${parseFloat(p.valor || 0).toFixed(2)}</td>
+            <td><span class="badge ${claseEstado}">${p.estado}</span></td>
+            <td>${btnA}</td>
+        </tr>`;
+    });
+}
+
 async function renderizarTodasLasTablasAdmin() {
     await cargarDatosDesdeServidor();
     actualizarSelectCursos();
@@ -2658,44 +2828,7 @@ async function renderizarTodasLasTablasAdmin() {
         });
     }
 
-    const tp = document.getElementById('tabla-pagos');
-
-    if(tp) {
-        tp.innerHTML = '';
-        if(pagosParaRender.length === 0) {
-            tp.innerHTML = `<tr><td colspan="7" class="text-muted py-4">No hay pagos.</td></tr>`;
-        } else {
-            [...pagosParaRender].sort(compararFechasDesc).forEach(p => {
-                const dU = usuariosBD.find(u => String(u.username) === String(p.usuario));
-
-                const btnV = p.tiene_voucher
-                    ? `<button class="btn btn-sm btn-info text-white ms-2" onclick="abrirVoucher(${p.id})">Voucher</button>`
-                    : '';
-
-                let btnA = p.estado === 'PENDIENTE'
-                    ? `<button class="btn btn-sm btn-primary" onclick="validarPago(${p.id})">Aprobar</button>`
-                    : '<i class="bi bi-check-circle-fill text-success fs-5"></i>';
-
-                let claseEstado = p.estado === 'VALIDADO' ? 'bg-success' : 'bg-warning text-dark';
-                
-                let compMostrar = p.voucher;
-                if(compMostrar && compMostrar.includes('||')) {
-                    compMostrar = compMostrar.replace('||', '-');
-                }
-
-                tp.innerHTML += `
-                <tr>
-                    <td class="fw-bold text-start">${dU ? dU.nombre : p.usuario}<br><small class="text-muted">${dU ? dU.curso : ''}</small></td>
-                    <td class="text-primary fw-bold">${p.usuario}</td>
-                    <td>${p.fecha}</td>
-                    <td>${compMostrar} ${btnV}</td>
-                    <td class="fw-bold text-success">$${parseFloat(p.valor||0).toFixed(2)}</td>
-                    <td><span class="badge ${claseEstado}">${p.estado}</span></td>
-                    <td>${btnA}</td>
-                </tr>`;
-            });
-        }
-    }
+    renderizarTablaPagosAdmin(pagosParaRender);
 
     const te = document.getElementById('tabla-egresos');
 
