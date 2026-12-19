@@ -79,10 +79,11 @@ def payload_too_large(_error):
 # CONEXIÓN A BASE DE DATOS (SIN CREDENCIALES FIJAS)
 # ==========================================
 def obtener_db_config():
-    host = os.getenv("DB_HOST")
-    user = os.getenv("DB_USER")
-    password = os.getenv("DB_PASSWORD")
-    database = os.getenv("DB_NAME")
+    # Valores por defecto (Clever Cloud). Si defines variables de entorno en Vercel, estas tienen prioridad.
+    host = os.getenv("DB_HOST", "bofka0yvxs4omirhgxov-mysql.services.clever-cloud.com")
+    user = os.getenv("DB_USER", "uqhndfmb7n4qeitj")
+    password = os.getenv("DB_PASSWORD", "pCgS8AdKvbLpLdCSpvqK")
+    database = os.getenv("DB_NAME", "bofka0yvxs4omirhgxov")
     port = os.getenv("DB_PORT", "3306")
 
     faltantes = [
@@ -149,7 +150,11 @@ if os.getenv("SKIP_INIT_DB", "false").lower() != "true":
 # UTILIDADES DE SEGURIDAD, VALIDACIÓN Y SERIALIZACIÓN
 # ==========================================
 def get_serializer():
-    secret_key = os.getenv("SECRET_KEY")
+    # Valor por defecto; si defines SECRET_KEY en Vercel, esa tiene prioridad.
+    secret_key = os.getenv(
+        "SECRET_KEY",
+        "803ce26ed7411318d674092d58bf3ebe4dd68e7f9b3656b753a852d4a6808bd8",
+    )
     if not secret_key:
         raise RuntimeError("Falta la variable de entorno SECRET_KEY")
     return URLSafeTimedSerializer(secret_key, salt=TOKEN_SALT)
