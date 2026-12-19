@@ -4534,3 +4534,478 @@ function gpDecorarTablaPagos(lista) {
         }
     };
 })();
+
+// =========================================================================
+// CARGA MASIVA DESDE EXCEL (BLOQUE AGREGADO)
+// Reemplaza el uso de "Carga Masiva (Texto)": se sube un archivo .xlsx con
+// columnas Fecha | Concepto | Valor y cada rubro se asigna a todos los padres
+// (o paralelo / padre elegido) guardando la fecha que trae el Excel.
+// El código anterior de carga por texto se conserva sin cambios.
+// =========================================================================
+const cmEstado = { rubros: [], archivo: '' };
+
+function cmP2(n) {
+    return String(n).padStart(2, '0');
+}
+
+function cmNorm(t) {
+    return String(t == null ? '' : t).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function cmFechaValida(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+    if (!m) return false;
+    const y = Number(m[1]), mes = Number(m[2]), d = Number(m[3]);
+    if (y < 2000 || y > 2100) return false;
+    const f = new Date(y, mes - 1, d);
+    return f.getFullYear() === y && f.getMonth() === mes - 1 && f.getDate() === d;
+}
+
+function cmFechaAISO(valor) {
+    if (valor === null || valor === undefined || String(valor).trim() === '') return '';
+
+    let iso = '';
+    if (typeof valor === 'number') {
+        const d = XLSX.SSF.parse_date_code(valor);
+        if (d && d.y) iso = `${d.y}-${cmP2(d.m)}-${cmP2(d.d)}`;
+    } else {
+        const limpio = String(valor).trim().split(' ')[0].split('T')[0];
+        const m2 = limpio.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2})$/);
+        if (m2) {
+            iso = `20${m2[3]}-${cmP2(m2[2])}-${cmP2(m2[1])}`;
+        } else {
+            iso = normalizarFechaISO(limpio);
+        }
+    }
+    return cmFechaValida(iso) ? iso : '';
+}
+
+function cmParsearValor(v) {
+    if (typeof v === 'number') {
+        return isFinite(v) ? Math.round(v * 100) / 100 : NaN;
+    }
+    let s = String(v == null ? '' : v).trim().replace(/[^0-9.,-]/g, '');
+    if (!s) return NaN;
+
+    if (s.includes(',') && s.includes('.')) {
+        if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+            s = s.replace(/\./g, '').replace(',', '.');
+        } else {
+            s = s.replace(/,/g, '');
+        }
+    } else if (s.includes(',')) {
+        s = /^-?\d{1,3}(,\d{3})+$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
+    }
+
+    const n = parseFloat(s);
+    return isNaN(n) ? NaN : Math.round(n * 100) / 100;
+}
+
+function cmParsearHoja(ws) {
+    if (!ws || !ws['!ref']) return { rubros: [], omitidas: 0 };
+
+    const filas = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+    const rango = XLSX.utils.decode_range(ws['!ref']);
+
+    const esCeldaFecha = (i, j, v) => {
+        if (typeof v === 'number') {
+            const cel = ws[XLSX.utils.encode_cell({ r: rango.s.r + i, c: rango.s.c + j })];
+            return !!(cel && cel.z && XLSX.SSF.is_date(cel.z));
+        }
+        if (typeof v === 'string') {
+            return /^\s*\d{1,4}[-\/]\d{1,2}[-\/]\d{1,4}/.test(v);
+        }
+        return false;
+    };
+
+    // 1) Buscar fila de encabezados (Fecha / Concepto / Valor)
+    let hFila = -1, cF = -1, cC = -1, cV = -1;
+    for (let i = 0; i < Math.min(filas.length, 15); i++) {
+        const celdas = filas[i].map(cmNorm);
+        const c = celdas.findIndex(t => /concepto|rubro|descripcion|detalle/.test(t));
+        const v = celdas.findIndex(t => /valor|monto|total|precio|costo|cuota/.test(t));
+        if (c !== -1 && v !== -1 && c !== v) {
+            hFila = i;
+            cC = c;
+            cV = v;
+            cF = celdas.findIndex(t => /fecha/.test(t));
+            break;
+        }
+    }
+
+    const rubros = [];
+    let omitidas = 0;
+
+    for (let i = hFila + 1; i < filas.length; i++) {
+        const fila = filas[i];
+        if (!fila.some(x => String(x).trim() !== '')) continue;
+
+        let rawFecha = '';
+        let concepto = '';
+        let valor = NaN;
+
+        if (hFila !== -1) {
+            concepto = String(fila[cC]).trim();
+            valor = cmParsearValor(fila[cV]);
+            rawFecha = cF !== -1 ? fila[cF] : '';
+        } else {
+            // Sin encabezados: se deduce por el contenido de cada celda
+            for (let j = 0; j < fila.length; j++) {
+                const v = fila[j];
+                if (v === '' || v === null) continue;
+
+                if (rawFecha === '' && esCeldaFecha(i, j, v)) {
+                    rawFecha = v;
+                    continue;
+                }
+                if (typeof v === 'number') {
+                    valor = cmParsearValor(v);
+                    continue;
+                }
+                const s = String(v).trim();
+                if (/^[\s$]*\d[\d.,]*\s*$/.test(s)) {
+                    valor = cmParsearValor(s);
+                } else if (concepto === '') {
+                    concepto = s;
+                }
+            }
+        }
+
+        if (!concepto || !(valor > 0) || /^total/.test(cmNorm(concepto))) {
+            omitidas++;
+            continue;
+        }
+
+        rubros.push({
+            concepto: concepto.slice(0, 255),
+            valor: valor,
+            fecha: cmFechaAISO(rawFecha)
+        });
+    }
+
+    return { rubros: rubros, omitidas: omitidas };
+}
+
+function cmAsegurarModalExcel() {
+    if (document.getElementById('modalCargaExcelRubros')) return;
+
+    document.body.insertAdjacentHTML('beforeend', `
+    <div class="modal fade" id="modalCargaExcelRubros" tabindex="-1">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-content rounded-4 border-0 shadow-lg">
+                <div class="modal-header bg-success text-white rounded-top-4">
+                    <h5 class="modal-title fw-bold"><i class="bi bi-file-earmark-excel-fill me-2"></i>Carga Masiva desde Excel</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <form id="form-carga-excel">
+                        <div class="alert alert-info small">
+                            <strong>Formato del Excel:</strong> primera hoja con las columnas
+                            <strong>Fecha | Concepto | Valor</strong>. Cada fila se asigna a los padres elegidos
+                            <strong>con la fecha que tenga en el Excel</strong>. Las filas de "Total" y las filas vacías se ignoran.
+                            <button type="button" class="btn btn-sm btn-outline-primary fw-bold ms-2" onclick="cmDescargarPlantilla()">
+                                <i class="bi bi-download me-1"></i>Descargar plantilla
+                            </button>
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-7">
+                                <label class="form-label fw-bold">Asignar a:</label>
+                                <select id="cm-destino" class="form-select border-success fw-bold" onchange="cmRenderPreview()"></select>
+                            </div>
+                            <div class="col-md-5">
+                                <label class="form-label fw-bold">Fecha para filas sin fecha <small class="text-muted">(opcional)</small></label>
+                                <input type="date" id="cm-fecha-defecto" class="form-control border-success" onchange="cmRenderPreview()">
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label fw-bold"><i class="bi bi-upload me-1"></i>Archivo Excel (.xlsx / .xls / .csv)</label>
+                            <input type="file" id="cm-archivo" class="form-control border-success" accept=".xlsx,.xls,.csv">
+                        </div>
+
+                        <div id="cm-preview" class="mb-3"></div>
+
+                        <button type="submit" id="btn-cm-submit" class="btn btn-success w-100 fw-bold fs-5 rounded-pill py-2" disabled>
+                            <i class="bi bi-cloud-upload-fill me-2"></i>Subir Rubros
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>`);
+
+    document.getElementById('form-carga-excel').addEventListener('submit', cmProcesarCargaExcel);
+    document.getElementById('cm-archivo').addEventListener('change', cmLeerArchivoExcel);
+}
+
+function cmPadresActivos() {
+    return usuariosBD.filter(u => u.rol === 'PADRE' && String(u.estado || 'ACTIVO').toUpperCase() === 'ACTIVO');
+}
+
+function cmAbrirModalExcel() {
+    cmAsegurarModalExcel();
+
+    cmEstado.rubros = [];
+    cmEstado.archivo = '';
+
+    document.getElementById('form-carga-excel').reset();
+    document.getElementById('cm-fecha-defecto').value = new Date().toISOString().split('T')[0];
+
+    const padres = cmPadresActivos().sort((a, b) => a.nombre.localeCompare(b.nombre));
+    const cursos = [...new Set(padres.map(p => p.curso).filter(c => c && c.trim() !== ''))].sort();
+
+    let html = `<option value="TODOS">🌐 Todos los padres activos (${padres.length})</option>`;
+
+    if (cursos.length > 0) {
+        html += '<optgroup label="Solo un paralelo">';
+        cursos.forEach(c => {
+            const n = padres.filter(p => compararCursos(p.curso, c)).length;
+            html += `<option value="CURSO::${gpEscapar(c)}">Paralelo ${gpEscapar(c)} (${n})</option>`;
+        });
+        html += '</optgroup>';
+    }
+
+    html += '<optgroup label="Un solo padre">';
+    padres.forEach(p => {
+        html += `<option value="USR::${gpEscapar(p.username)}">${gpEscapar(p.nombre)} (Paralelo ${gpEscapar(p.curso || 'Sin curso')})</option>`;
+    });
+    html += '</optgroup>';
+
+    document.getElementById('cm-destino').innerHTML = html;
+
+    cmRenderPreview();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalCargaExcelRubros')).show();
+}
+
+function cmObtenerDestino() {
+    const valor = document.getElementById('cm-destino').value;
+    const padres = cmPadresActivos();
+
+    if (valor === 'TODOS') {
+        return { usuarios: 'TODOS', cantidad: padres.length, texto: 'todos los padres activos' };
+    }
+    if (valor.startsWith('CURSO::')) {
+        const curso = valor.substring(7);
+        const lista = padres.filter(p => compararCursos(p.curso, curso)).map(p => p.username);
+        return { usuarios: lista, cantidad: lista.length, texto: `los padres del paralelo ${curso}` };
+    }
+    if (valor.startsWith('USR::')) {
+        const user = valor.substring(5);
+        const p = padres.find(x => String(x.username) === user);
+        return { usuarios: [user], cantidad: p ? 1 : 0, texto: p ? p.nombre : user };
+    }
+    return { usuarios: [], cantidad: 0, texto: '' };
+}
+
+function cmLeerArchivoExcel() {
+    const input = document.getElementById('cm-archivo');
+    const archivo = input.files[0];
+
+    cmEstado.rubros = [];
+    cmEstado.archivo = '';
+    cmEstado.omitidas = 0;
+
+    if (!archivo) {
+        cmRenderPreview();
+        return;
+    }
+
+    if (typeof XLSX === 'undefined') {
+        mostrarAlerta("Falta el lector de Excel (librería XLSX). Revise su conexión a internet y recargue.", "❌");
+        return;
+    }
+
+    if (archivo.size > 5 * 1024 * 1024) {
+        mostrarAlerta("El archivo es muy pesado (máx. 5 MB).", "⚠️");
+        input.value = '';
+        cmRenderPreview();
+        return;
+    }
+
+    const lector = new FileReader();
+
+    lector.onload = function (ev) {
+        try {
+            const libro = XLSX.read(new Uint8Array(ev.target.result), { type: 'array', cellNF: true });
+            const hoja = libro.Sheets[libro.SheetNames[0]];
+            const res = cmParsearHoja(hoja);
+
+            cmEstado.rubros = res.rubros;
+            cmEstado.omitidas = res.omitidas;
+            cmEstado.archivo = archivo.name;
+
+            if (res.rubros.length === 0) {
+                mostrarAlerta("No se encontraron rubros válidos. Revise que tenga las columnas Fecha, Concepto y Valor.", "⚠️");
+            }
+        } catch (err) {
+            console.error(err);
+            mostrarAlerta("No se pudo leer el archivo. Asegúrese de que sea un Excel válido y no esté dañado.", "❌");
+        }
+        cmRenderPreview();
+    };
+
+    lector.onerror = function () {
+        mostrarAlerta("Error al leer el archivo.", "❌");
+    };
+
+    lector.readAsArrayBuffer(archivo);
+}
+
+function cmRenderPreview() {
+    const cont = document.getElementById('cm-preview');
+    const btn = document.getElementById('btn-cm-submit');
+    if (!cont || !btn) return;
+
+    const rubros = cmEstado.rubros;
+
+    if (rubros.length === 0) {
+        cont.innerHTML = `
+            <div class="alert alert-light border text-center text-muted py-4 mb-0">
+                <i class="bi bi-file-earmark-excel fs-1 d-block mb-2 text-success"></i>
+                Seleccione el archivo Excel para ver aquí la vista previa antes de subirlo.
+            </div>`;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="bi bi-cloud-upload-fill me-2"></i>Subir Rubros';
+        return;
+    }
+
+    const fechaDef = document.getElementById('cm-fecha-defecto').value;
+    const destino = cmObtenerDestino();
+    const totalPorPadre = rubros.reduce((s, r) => s + r.valor, 0);
+    const sinFecha = rubros.filter(r => !r.fecha).length;
+
+    let filas = '';
+    rubros.forEach((r, i) => {
+        const fechaTxt = r.fecha
+            ? r.fecha
+            : `${fechaDef || '—'} <span class="badge bg-warning text-dark ms-1">por defecto</span>`;
+        filas += `
+        <tr>
+            <td class="text-muted">${i + 1}</td>
+            <td>${fechaTxt}</td>
+            <td class="text-start fw-bold">${gpEscapar(r.concepto)}</td>
+            <td class="fw-bold text-danger">$${r.valor.toFixed(2)}</td>
+        </tr>`;
+    });
+
+    cont.innerHTML = `
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+            <span class="badge bg-success fs-6"><i class="bi bi-file-earmark-check me-1"></i>${gpEscapar(cmEstado.archivo)}</span>
+            <span class="badge bg-primary fs-6">${rubros.length} rubro(s)</span>
+            <span class="badge bg-dark fs-6">${destino.cantidad} padre(s)</span>
+            ${cmEstado.omitidas ? `<span class="badge bg-secondary fs-6">${cmEstado.omitidas} fila(s) ignorada(s)</span>` : ''}
+            ${sinFecha ? `<span class="badge bg-warning text-dark fs-6">${sinFecha} sin fecha en el Excel</span>` : ''}
+        </div>
+        <div class="table-responsive border rounded shadow-sm" style="max-height: 260px; overflow-y: auto;">
+            <table class="table table-sm table-hover align-middle text-center mb-0">
+                <thead class="table-success" style="position: sticky; top: 0; z-index: 2;">
+                    <tr><th style="width:40px;">#</th><th>Fecha</th><th class="text-start">Concepto</th><th>Valor</th></tr>
+                </thead>
+                <tbody>${filas}</tbody>
+            </table>
+        </div>
+        <div class="mt-2 small fw-bold">
+            Total por padre: <span class="text-danger">$${totalPorPadre.toFixed(2)}</span>
+            &nbsp;|&nbsp; Deudas a crear: <span class="text-primary">${rubros.length * destino.cantidad}</span>
+            &nbsp;|&nbsp; Total general: <span class="text-danger">$${(totalPorPadre * destino.cantidad).toFixed(2)}</span>
+        </div>`;
+
+    btn.disabled = destino.cantidad === 0;
+    btn.innerHTML = `<i class="bi bi-cloud-upload-fill me-2"></i>Subir ${rubros.length} rubro(s) a ${destino.cantidad} padre(s)`;
+}
+
+async function cmProcesarCargaExcel(e) {
+    e.preventDefault();
+
+    if (cmEstado.rubros.length === 0) {
+        mostrarAlerta("Primero seleccione un archivo Excel con rubros válidos.", "⚠️");
+        return;
+    }
+
+    const destino = cmObtenerDestino();
+    if (destino.cantidad === 0) {
+        mostrarAlerta("No hay padres activos para asignar estos rubros.", "⚠️");
+        return;
+    }
+
+    const fechaDef = document.getElementById('cm-fecha-defecto').value;
+    const sinFecha = cmEstado.rubros.filter(r => !r.fecha).length;
+
+    if (sinFecha > 0 && !fechaDef) {
+        mostrarAlerta(`Hay ${sinFecha} fila(s) sin fecha en el Excel. Indique una "Fecha para filas sin fecha".`, "⚠️");
+        return;
+    }
+
+    const rubros = cmEstado.rubros.map(r => ({
+        concepto: r.concepto,
+        valor: r.valor,
+        fecha: r.fecha || fechaDef
+    }));
+
+    const totalPorPadre = rubros.reduce((s, r) => s + r.valor, 0);
+
+    if (!confirm(`Se asignarán ${rubros.length} rubro(s) a ${destino.cantidad} padre(s) (${destino.texto}).\n\nTotal por padre: $${totalPorPadre.toFixed(2)}\nDeudas a crear: ${rubros.length * destino.cantidad}\n\n¿Confirmas la carga?`)) {
+        return;
+    }
+
+    const btn = document.getElementById('btn-cm-submit');
+    const textoOriginal = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Subiendo...`;
+
+    try {
+        const r = await gpFetch('POST', '/gastos/excel', { usuarios: destino.usuarios, rubros: rubros });
+
+        if (r.ok) {
+            bootstrap.Modal.getInstance(document.getElementById('modalCargaExcelRubros')).hide();
+            mostrarAlerta(`¡Listo! Se cargaron ${r.data.rubros} rubro(s) a ${r.data.padres} padre(s): ${r.data.insertados} deudas creadas.`, "✅");
+            cmEstado.rubros = [];
+            await renderizarTodasLasTablasAdmin();
+        } else {
+            mostrarAlerta("Error al cargar los rubros: " + (r.data.mensaje || "Intente nuevamente."), "❌");
+        }
+    } catch (err) {
+        console.error(err);
+        mostrarAlerta("Error de conexión al subir los rubros.", "❌");
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = textoOriginal;
+        cmRenderPreview();
+    }
+}
+
+function cmDescargarPlantilla() {
+    if (typeof XLSX === 'undefined') {
+        mostrarAlerta("Falta el lector de Excel (librería XLSX).", "❌");
+        return;
+    }
+    const libro = XLSX.utils.book_new();
+    const hoja = XLSX.utils.aoa_to_sheet([
+        ['Fecha', 'Concepto', 'Valor'],
+        ['2025-09-15', 'Anuario', 45],
+        ['2025-10-01', 'Chompa', 30.5]
+    ]);
+    hoja['!cols'] = [{ wch: 14 }, { wch: 36 }, { wch: 12 }];
+    XLSX.utils.book_append_sheet(libro, hoja, 'Rubros');
+    XLSX.writeFile(libro, 'plantilla_rubros.xlsx');
+}
+
+// El botón "Carga Masiva" ahora abre la versión Excel (la de texto queda sin uso, sin borrarse)
+abrirModalCargaMasiva = function () {
+    cmAbrirModalExcel();
+};
+
+(function () {
+    if (typeof inyectarNuevasFunciones !== 'function' || window.__cmBotonDecorado) return;
+    window.__cmBotonDecorado = true;
+
+    const inyectarNuevasFuncionesOriginal = inyectarNuevasFunciones;
+
+    inyectarNuevasFunciones = function () {
+        inyectarNuevasFuncionesOriginal.apply(this, arguments);
+        document.querySelectorAll('button[onclick="abrirModalCargaMasiva()"]').forEach(b => {
+            b.innerHTML = '<i class="bi bi-file-earmark-excel-fill me-1"></i> Carga Masiva (Excel)';
+        });
+    };
+})();
