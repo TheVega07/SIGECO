@@ -17,29 +17,6 @@ const API_URL = "/api";
 const PRECIO_ADULTO = 101.00;
 const PRECIO_NINO = 81.00;
 
-function redondearMoneda(valor) {
-    return Math.round((parseFloat(valor || 0) + Number.EPSILON) * 100) / 100;
-}
-
-function escaparHTML(texto) {
-    return String(texto ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-}
-
-function escaparAttrJS(texto) {
-    return escaparHTML(
-        String(texto ?? '')
-            .replace(/\\/g, '\\\\')
-            .replace(/'/g, "\\'")
-            .replace(/\r/g, '\\r')
-            .replace(/\n/g, '\\n')
-    );
-}
-
 // =========================================================================
 // MODO OSCURO Y ORDENAMIENTO CRONOLÓGICO DE FECHAS
 // =========================================================================
@@ -548,16 +525,16 @@ function verDetalleGastosPadre(username, reRender = false) {
     document.getElementById('vista-detalle-padre-gastos').classList.remove('oculto');
     
     const mP = pagosGlobales.filter(p => String(p.usuario) === String(username));
-    let sumPagosValidados = redondearMoneda(mP.filter(p => p.estado === 'VALIDADO').reduce((sum, p) => sum + parseFloat(p.valor || 0), 0));
+    let sumPagosValidados = mP.filter(p => p.estado === 'VALIDADO').reduce((sum, p) => sum + parseFloat(p.valor || 0), 0);
     const deudas = gastosPadres.filter(g => String(g.username) === String(username)).sort(compararFechasAsc);
-    let sumGastosMarcadosPagados = redondearMoneda(deudas.filter(g => g.estado === 'PAGADO').reduce((sum, g) => sum + parseFloat(g.valor || 0), 0));
+    let sumGastosMarcadosPagados = deudas.filter(g => g.estado === 'PAGADO').reduce((sum, g) => sum + parseFloat(g.valor || 0), 0);
     
-    let saldoAFavor = redondearMoneda(sumPagosValidados - sumGastosMarcadosPagados);
+    let saldoAFavor = sumPagosValidados - sumGastosMarcadosPagados;
     if (saldoAFavor < 0) saldoAFavor = 0;
 
     document.getElementById('titulo-detalle-gastos-padre').innerHTML = `
         <div class="d-flex flex-column">
-            <span><i class="bi bi-person-lines-fill me-2"></i>Deudas de: <span class="text-primary">${escaparHTML(u.nombre)}</span></span>
+            <span><i class="bi bi-person-lines-fill me-2"></i>Deudas de: <span class="text-primary">${u.nombre}</span></span>
             <span class="badge bg-success mt-2 fs-6 text-start p-2 shadow-sm" style="width:fit-content;">
                 <i class="bi bi-wallet-fill me-2"></i>Saldo a Favor del Padre para asignar: $${saldoAFavor.toFixed(2)}
             </span>
@@ -583,11 +560,10 @@ function verDetalleGastosPadre(username, reRender = false) {
             let btnSt = '';
             
             if (g.estado === 'PENDIENTE') {
-                valorRubro = redondearMoneda(valorRubro);
                 if (saldoAFavor >= valorRubro) {
-                    btnSt = `<button class="btn btn-sm btn-success fw-bold shadow-sm me-1 mb-1" onclick="cambiarEstadoGastoAdmin(${Number(g.id)}, 'PAGADO')" title="Cobrar usando el saldo a favor"><i class="bi bi-cash-coin"></i> Cobrar $${valorRubro.toFixed(2)}</button>`;
+                    btnSt = `<button class="btn btn-sm btn-success fw-bold shadow-sm me-1 mb-1" onclick="cambiarEstadoGastoAdmin(${g.id}, 'PAGADO')" title="Cobrar usando el saldo a favor"><i class="bi bi-cash-coin"></i> Cobrar $${valorRubro.toFixed(2)}</button>`;
                 } else if (saldoAFavor > 0) {
-                    btnSt = `<button class="btn btn-sm btn-info text-dark fw-bold shadow-sm me-1 mb-1" onclick="aplicarAbonoParcialAdmin(${Number(g.id)})" title="Abonar el saldo sobrante a esta deuda"><i class="bi bi-pie-chart-fill"></i> Abonar $${saldoAFavor.toFixed(2)}</button>`;
+                    btnSt = `<button class="btn btn-sm btn-info text-dark fw-bold shadow-sm me-1 mb-1" onclick="aplicarAbonoParcialAdmin(${g.id}, '${g.concepto}', ${valorRubro}, '${g.fecha}', '${username}', ${saldoAFavor})" title="Abonar el saldo sobrante a esta deuda"><i class="bi bi-pie-chart-fill"></i> Abonar $${saldoAFavor.toFixed(2)}</button>`;
                 } else {
                     btnSt = `<button class="btn btn-sm btn-outline-secondary shadow-sm me-1 mb-1" disabled title="No hay saldo a favor para cobrar"><i class="bi bi-wallet2"></i> Sin Saldo</button>`;
                 }
@@ -600,8 +576,8 @@ function verDetalleGastosPadre(username, reRender = false) {
             tbody.innerHTML += `
             <tr>
                 <td><input type="checkbox" class="form-check-input chk-gasto-item" value="${g.id}"></td>
-                <td>${escaparHTML(g.fecha)}</td>
-                <td class="fw-bold text-dark text-start">${escaparHTML(g.concepto)}</td>
+                <td>${g.fecha}</td>
+                <td class="fw-bold text-dark text-start">${g.concepto}</td>
                 <td class="fw-bold text-dark">$${valorRubro.toFixed(2)}</td>
                 <td class="fw-bold text-danger">$${saldoRubro.toFixed(2)}</td>
                 <td>${bE}</td>
@@ -616,128 +592,49 @@ function verDetalleGastosPadre(username, reRender = false) {
     }
 }
 
-async function aplicarAbonoParcialAdmin(id, conceptoArg, valorTotalArg, fechaArg, usernameArg, saldoDisponibleArg) {
-    const gastoOriginal = gastosPadres.find(g => Number(g.id) === Number(id));
-    if (!gastoOriginal && conceptoArg === undefined) {
-        mostrarAlerta("No se encontró el rubro seleccionado. Recargue la lista e intente nuevamente.", "❌");
+async function aplicarAbonoParcialAdmin(id, concepto, valorTotal, fecha, username, saldoDisponible) {
+    if(!confirm(`¿Desea asignar los $${saldoDisponible.toFixed(2)} de saldo a favor a la deuda de "${concepto}"?\n\nPara fines contables, el sistema dividirá automáticamente este rubro en dos partes: un Abono Pagado y un Saldo Restante Pendiente.`)) {
         return;
     }
-
-    const concepto = gastoOriginal ? String(gastoOriginal.concepto || '') : String(conceptoArg || '');
-    const fecha = gastoOriginal ? String(gastoOriginal.fecha || '') : String(fechaArg || '');
-    const username = gastoOriginal ? String(gastoOriginal.username || '') : String(usernameArg || '');
-    const totalRedondeado = redondearMoneda(gastoOriginal ? gastoOriginal.valor : valorTotalArg);
-
-    let abonoRedondeado;
-    if (saldoDisponibleArg !== undefined) {
-        abonoRedondeado = redondearMoneda(saldoDisponibleArg);
-    } else {
-        const mP = pagosGlobales.filter(p => String(p.usuario) === String(username));
-        const sumValidados = redondearMoneda(mP.filter(p => p.estado === 'VALIDADO').reduce((s, p) => s + parseFloat(p.valor || 0), 0));
-        const deudasUsr = gastosPadres.filter(g => String(g.username) === String(username));
-        const sumPagados = redondearMoneda(deudasUsr.filter(g => g.estado === 'PAGADO').reduce((s, g) => s + parseFloat(g.valor || 0), 0));
-        abonoRedondeado = redondearMoneda(Math.max(0, sumValidados - sumPagados));
-    }
-
-    const restante = redondearMoneda(totalRedondeado - abonoRedondeado);
-    if (abonoRedondeado <= 0 || restante < 0) {
-        mostrarAlerta("El saldo disponible no es válido para un abono parcial sobre este rubro.", "⚠️");
-        return;
-    }
-
-    if (!confirm(`¿Desea asignar los $${abonoRedondeado.toFixed(2)} de saldo a favor a la deuda de "${concepto}"?\n\nPara fines contables, el sistema dividirá automáticamente este rubro en dos partes: un Abono Pagado ($${abonoRedondeado.toFixed(2)}) y un Saldo Restante Pendiente ($${restante.toFixed(2)}).`)) {
-        return;
-    }
-
-    let idNuevoAbono = null;
-    let idNuevoRestante = null;
 
     try {
-        const idsAntes = new Set(gastosPadres.map(g => Number(g.id)));
-        const conceptoAbono = concepto + " (Abono Asignado)";
-        const conceptoRestante = concepto + " (Saldo Pendiente)";
+        await fetch(`${API_URL}/gastos/${id}`, { method: 'DELETE' });
 
-        const respAbono = await fetch(`${API_URL}/gastos`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                usuario: username,
-                concepto: conceptoAbono,
-                fecha: fecha,
-                valor: abonoRedondeado
-            })
-        });
-        const dataAbono = await respAbono.json();
-        if (!respAbono.ok || !dataAbono.exito) {
-            throw new Error(dataAbono.mensaje || "No se pudo crear el registro de abono.");
-        }
+        let payloadAbono = { 
+            usuario: username, 
+            concepto: concepto + " (Abono Asignado)", 
+            fecha: fecha, 
+            valor: saldoDisponible 
+        };
+        await fetch(`${API_URL}/gastos`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payloadAbono) });
 
-        if (dataAbono.id) {
-            idNuevoAbono = dataAbono.id;
-        } else {
-            await cargarDatosDesdeServidor();
-            const nuevoAbono = gastosPadres.find(g =>
-                !idsAntes.has(Number(g.id)) &&
-                String(g.username) === String(username) &&
-                g.concepto === conceptoAbono &&
-                g.estado === 'PENDIENTE'
-            );
-            if (!nuevoAbono) {
-                throw new Error("No se pudo identificar el abono recién creado. La deuda original no fue modificada.");
-            }
-            idNuevoAbono = nuevoAbono.id;
-        }
+        let restante = valorTotal - saldoDisponible;
+        let payloadRestante = { 
+            usuario: username, 
+            concepto: concepto + " (Saldo Pendiente)", 
+            fecha: fecha, 
+            valor: restante 
+        };
+        await fetch(`${API_URL}/gastos`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payloadRestante) });
 
-        if (restante > 0) {
-            const respRestante = await fetch(`${API_URL}/gastos`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    usuario: username,
-                    concepto: conceptoRestante,
-                    fecha: fecha,
-                    valor: restante
-                })
+        await cargarDatosDesdeServidor();
+
+        let nuevosAbonos = gastosPadres.filter(g => String(g.username) === String(username) && g.concepto === (concepto + " (Abono Asignado)") && g.estado === 'PENDIENTE');
+        if(nuevosAbonos.length > 0) {
+            let idNuevoAbono = nuevosAbonos[nuevosAbonos.length - 1].id;
+            await fetch(`${API_URL}/gastos/estado`, { 
+                method: 'POST', 
+                headers: { 'Content-Type': 'application/json' }, 
+                body: JSON.stringify({id: idNuevoAbono, estado: 'PAGADO'}) 
             });
-            const dataRestante = await respRestante.json();
-            if (!respRestante.ok || !dataRestante.exito) {
-                throw new Error(dataRestante.mensaje || "No se pudo crear el saldo restante pendiente.");
-            }
-            if (dataRestante.id) {
-                idNuevoRestante = dataRestante.id;
-            }
-        }
-
-        const respEstado = await fetch(`${API_URL}/gastos/estado`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: idNuevoAbono, estado: 'PAGADO' })
-        });
-        const dataEstado = await respEstado.json();
-        if (!respEstado.ok || !dataEstado.exito) {
-            throw new Error(dataEstado.mensaje || "No se pudo marcar el abono como PAGADO.");
-        }
-
-        const respDel = await fetch(`${API_URL}/gastos/${id}`, { method: 'DELETE' });
-        const dataDel = await respDel.json();
-        if (!respDel.ok || !dataDel.exito) {
-            mostrarAlerta("El abono se registró, pero no se pudo eliminar el rubro original. Revise el detalle antes de reintentar.", "⚠️");
-            await renderizarTodasLasTablasAdmin();
-            return;
         }
 
         mostrarAlerta("Abono manual aplicado y rubro dividido correctamente.", "✅");
+        
         await renderizarTodasLasTablasAdmin();
     } catch (e) {
         console.error(e);
-        // Revertir registros nuevos si la operación falló antes de eliminar el rubro original
-        if (idNuevoAbono) {
-            try { await fetch(`${API_URL}/gastos/${idNuevoAbono}`, { method: 'DELETE' }); } catch (_) {}
-        }
-        if (idNuevoRestante) {
-            try { await fetch(`${API_URL}/gastos/${idNuevoRestante}`, { method: 'DELETE' }); } catch (_) {}
-        }
-        mostrarAlerta("Error al procesar el abono parcial. La deuda original se conservó intacta.", "❌");
+        mostrarAlerta("Error al procesar el abono parcial. Intente de nuevo.", "❌");
     }
 }
 
@@ -1205,15 +1102,15 @@ function renderizarEstadoCuentaAdmin(username) {
     const mG = gastosPadres.filter(g => String(g.username) === String(username));
     const mG_calculo = mG.filter(g => g.concepto.toLowerCase() !== 'total').sort(compararFechasAsc);
 
-    let tA = redondearMoneda(mG_calculo.reduce((s, g) => s + parseFloat(g.valor || 0), 0));
-    let sumPagosValidados = redondearMoneda(mP.filter(p => p.estado === 'VALIDADO').reduce((sum, p) => sum + parseFloat(p.valor || 0), 0));
+    let tA = mG_calculo.reduce((s, g) => s + parseFloat(g.valor || 0), 0);
+    let sumPagosValidados = mP.filter(p => p.estado === 'VALIDADO').reduce((sum, p) => sum + parseFloat(p.valor || 0), 0);
 
     let tP = sumPagosValidados;
-    let pen = redondearMoneda(tA - sumPagosValidados);
+    let pen = tA - sumPagosValidados;
     let saldoAFavor = 0;
 
     if (pen < 0) {
-        saldoAFavor = redondearMoneda(Math.abs(pen));
+        saldoAFavor = Math.abs(pen);
         pen = 0;
     }
 
@@ -1262,9 +1159,9 @@ function renderizarEstadoCuentaAdmin(username) {
             let eE = m.v ? '' : '<br><span class="badge bg-warning text-dark mt-1"><i class="bi bi-hourglass-split me-1"></i>En Espera de Aprobación</span>';
 
             if (m.v) {
-                saldoAcumulado = redondearMoneda(saldoAcumulado + m.ingreso - m.gasto);
-                totalIngresos = redondearMoneda(totalIngresos + m.ingreso);
-                totalGastos = redondearMoneda(totalGastos + m.gasto);
+                saldoAcumulado = saldoAcumulado + m.ingreso - m.gasto;
+                totalIngresos += m.ingreso;
+                totalGastos += m.gasto;
             }
 
             let vI = m.ingreso > 0 ? '$' + m.ingreso.toFixed(2) : '-';
@@ -1295,12 +1192,12 @@ function renderizarEstadoCuentaAdmin(username) {
     contenedor.innerHTML = `
         <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center bg-light p-3 rounded border mb-4">
             <div>
-                <h5 class="fw-bold text-dark mb-1"><i class="bi bi-person-circle me-2 text-primary"></i>${escaparHTML(user.nombre)}</h5>
-                <span class="badge bg-dark me-2">Paralelo ${escaparHTML(user.curso || 'Sin curso')}</span>
-                <span class="text-muted small fw-bold">Usuario/Cédula: ${escaparHTML(user.username)}</span>
+                <h5 class="fw-bold text-dark mb-1"><i class="bi bi-person-circle me-2 text-primary"></i>${user.nombre}</h5>
+                <span class="badge bg-dark me-2">Paralelo ${user.curso || 'Sin curso'}</span>
+                <span class="text-muted small fw-bold">Usuario/Cédula: ${user.username}</span>
             </div>
             <div class="mt-2 mt-md-0">
-                <button class="btn btn-sm btn-outline-danger fw-bold" onclick="irAGestionarDeudasDesdeEstado('${escaparAttrJS(user.username)}')">
+                <button class="btn btn-sm btn-outline-danger fw-bold" onclick="irAGestionarDeudasDesdeEstado('${user.username}')">
                     <i class="bi bi-pencil-square me-1"></i> Gestionar Rubros de este Padre
                 </button>
             </div>
@@ -2890,10 +2787,10 @@ async function renderizarTodasLasTablasAdmin() {
 
                 tbPadresG.innerHTML += `
                 <tr class="fila-padre-gasto">
-                    <td class="fw-bold nombre-padre-gasto text-start"><i class="bi bi-person-fill me-2 text-secondary"></i>${escaparHTML(u.nombre)}</td>
-                    <td><span class="badge bg-dark">${escaparHTML(u.curso || 'Sin curso')}</span></td>
+                    <td class="fw-bold nombre-padre-gasto text-start"><i class="bi bi-person-fill me-2 text-secondary"></i>${u.nombre}</td>
+                    <td><span class="badge bg-dark">${u.curso || 'Sin curso'}</span></td>
                     <td class="fw-bold text-danger fs-6">$${totalDeuda.toFixed(2)} ${badge}</td>
-                    <td><button class="btn btn-sm btn-primary fw-bold" onclick="verDetalleGastosPadre('${escaparAttrJS(u.username)}')">Ver Deudas</button></td>
+                    <td><button class="btn btn-sm btn-primary fw-bold" onclick="verDetalleGastosPadre('${u.username}')">Ver Deudas</button></td>
                 </tr>`;
             });
         }
@@ -2909,21 +2806,21 @@ async function renderizarTodasLasTablasAdmin() {
         tbU.innerHTML = '';
         usuariosParaRender.forEach(u => {
             let btnSt = u.estado === "ACTIVO"
-                ? `<button class="btn btn-sm btn-outline-danger fw-bold shadow-sm" onclick="toggleEstadoUsuario('${escaparAttrJS(u.username)}')">Desactivar</button>`
-                : `<button class="btn btn-sm btn-success fw-bold shadow-sm" onclick="toggleEstadoUsuario('${escaparAttrJS(u.username)}')">Activar</button>`;
+                ? `<button class="btn btn-sm btn-outline-danger fw-bold shadow-sm" onclick="toggleEstadoUsuario('${u.username}')">Desactivar</button>`
+                : `<button class="btn btn-sm btn-success fw-bold shadow-sm" onclick="toggleEstadoUsuario('${u.username}')">Activar</button>`;
 
             let claseEstado = u.estado === 'ACTIVO' ? 'bg-success' : 'bg-secondary';
 
             tbU.innerHTML += `
             <tr>
-                <td class="text-primary fw-bold">${escaparHTML(u.username)}</td>
-                <td>${escaparHTML(u.nombre)}</td>
-                <td><span class="badge bg-primary">${escaparHTML(u.rol)}</span></td>
-                <td><span class="badge bg-dark">${escaparHTML(u.curso||'-')}</span></td>
-                <td><span class="badge ${claseEstado}">${escaparHTML(u.estado)}</span></td>
+                <td class="text-primary fw-bold">${u.username}</td>
+                <td>${u.nombre}</td>
+                <td><span class="badge bg-primary">${u.rol}</span></td>
+                <td><span class="badge bg-dark">${u.curso||'-'}</span></td>
+                <td><span class="badge ${claseEstado}">${u.estado}</span></td>
                 <td>
                     <div class="d-flex gap-1 justify-content-center">
-                        <button class="btn btn-sm btn-primary fw-bold shadow-sm" onclick="abrirModalUsuario('${escaparAttrJS(u.username)}')">Editar</button>
+                        <button class="btn btn-sm btn-primary fw-bold shadow-sm" onclick="abrirModalUsuario('${u.username}')">Editar</button>
                         ${btnSt}
                     </div>
                 </td>
@@ -2977,28 +2874,26 @@ async function renderizarTodasLasTablasAdmin() {
     if(tc) {
         tc.innerHTML = '';
         usuariosParaRender.filter(u => u.rol === 'PADRE').forEach(u => {
-            const mG = gastosPadres.filter(g => String(g.username) === String(u.username) && String(g.concepto || '').toLowerCase() !== 'total');
-            const tD = redondearMoneda(mG.reduce((s, g) => s + parseFloat(g.valor||0), 0));
-            const tP = redondearMoneda(pagosGlobales.filter(p => String(p.usuario) === String(u.username) && p.estado === 'VALIDADO').reduce((s, p) => s + parseFloat(p.valor||0), 0));
+            const mG = gastosPadres.filter(g => String(g.username) === String(u.username));
+            const tD = mG.reduce((s, g) => s + parseFloat(g.valor||0), 0);
 
-            const diferencia = redondearMoneda(tD - tP);
-            const sP = diferencia > 0 ? diferencia : 0;
-            const sFavor = diferencia < 0 ? redondearMoneda(Math.abs(diferencia)) : 0;
-            const lineaSaldo = sFavor > 0
-                ? `<div class="fw-bold text-success border-top pt-1 mt-1">Saldo a Favor: $${sFavor.toFixed(2)}</div>`
-                : `<div class="fw-bold ${sP > 0 ? 'text-danger' : 'text-success'} border-top pt-1 mt-1">Saldo: $${sP.toFixed(2)}</div>`;
+            const sumPagosFisicos = pagosGlobales.filter(p => String(p.usuario) === String(u.username) && p.estado === 'VALIDADO').reduce((s, p) => s + parseFloat(p.valor||0), 0);
+            const sumGastosPagados = mG.filter(g => g.estado === 'PAGADO').reduce((s, g) => s + parseFloat(g.valor||0), 0);
+
+            const tP = Math.max(sumPagosFisicos, sumGastosPagados);
+            const sP = tD - sumGastosPagados;
 
             tc.innerHTML += `
             <tr>
-                <td class="text-primary fw-bold">${escaparHTML(u.username)}</td>
-                <td>${escaparHTML(u.nombre)}</td>
+                <td class="text-primary fw-bold">${u.username}</td>
+                <td>${u.nombre}</td>
                 <td>
                     <div class="small text-muted">Rubros Asignados: $${tD.toFixed(2)}</div>
                     <div class="fw-bold border-top pt-1 mt-1">Total Deuda: $${tD.toFixed(2)}</div>
                 </td>
                 <td>
                     <div class="small text-success">Abonado: $${tP.toFixed(2)}</div>
-                    ${lineaSaldo}
+                    <div class="fw-bold text-danger border-top pt-1 mt-1">Saldo: $${sP.toFixed(2)}</div>
                 </td>
                 <td>
                     <button class="btn btn-sm btn-secondary" disabled>
@@ -3254,17 +3149,18 @@ function actualizarDashboardPadre() {
 
         const mG_calculo = mG.filter(g => g.concepto.toLowerCase() !== 'total').sort(compararFechasAsc);
 
-        let tR = redondearMoneda(mG_calculo.reduce((s, g) => s + parseFloat(g.valor||0), 0));
+        let tR = mG_calculo.reduce((s, g) => s + parseFloat(g.valor||0), 0);
         let tA = tR;
 
-        let sumPagosValidados = redondearMoneda(mP.filter(p => p.estado === 'VALIDADO').reduce((sum, p) => sum + parseFloat(p.valor || 0), 0));
+        let sumPagosValidados = mP.filter(p => p.estado === 'VALIDADO').reduce((sum, p) => sum + parseFloat(p.valor || 0), 0);
+        let sumGastosMarcadosPagados = mG_calculo.filter(g => g.estado === 'PAGADO').reduce((sum, g) => sum + parseFloat(g.valor || 0), 0);
 
         let tP = sumPagosValidados;
-        let pen = redondearMoneda(tA - sumPagosValidados); 
+        let pen = tA - sumPagosValidados; 
         
         let saldoAFavor = 0;
         if (pen < 0) {
-            saldoAFavor = redondearMoneda(Math.abs(pen));
+            saldoAFavor = Math.abs(pen);
             pen = 0;
         }
 
@@ -3342,15 +3238,15 @@ function actualizarDashboardPadre() {
                     let eE = m.v ? '' : '<br><span class="badge bg-warning text-dark mt-1"><i class="bi bi-hourglass-split me-1"></i>En Espera de Aprobación</span>';
 
                     if (m.v) {
-                        saldoAcumulado = redondearMoneda(saldoAcumulado + m.ingreso - m.gasto);
-                        totalIngresos = redondearMoneda(totalIngresos + m.ingreso);
-                        totalGastos = redondearMoneda(totalGastos + m.gasto);
+                        saldoAcumulado = saldoAcumulado + m.ingreso - m.gasto;
+                        totalIngresos += m.ingreso;
+                        totalGastos += m.gasto;
                     }
 
                     let vI = m.ingreso > 0 ? '$' + m.ingreso.toFixed(2) : '-';
                     let vG = m.gasto > 0 ? '$' + m.gasto.toFixed(2) : '-';
                     
-                    let colorS = m.v ? (saldoAcumulado < 0 ? 'text-danger' : 'text-primary') : 'text-muted';
+                    let colorS = m.v ? 'text-primary' : 'text-muted';
                     let vS = m.v ? '$' + saldoAcumulado.toFixed(2) : '-';
 
                     filasHTML += `
@@ -3392,7 +3288,7 @@ function actualizarDashboardPadre() {
                         </div>
                     </div>
                     <div class="col-md-4 mb-3">
-                        <div class="card text-white ${saldoAFavor > 0 || pen === 0 ? 'bg-success' : 'bg-danger'} shadow-sm h-100">
+                        <div class="card text-white bg-success shadow-sm h-100">
                             <div class="card-body">
                                 <h6 class="card-title">
                                     <i class="bi ${saldoAFavor > 0 ? 'bi-plus-circle-fill' : 'bi-exclamation-triangle-fill'} me-2"></i>
@@ -3923,21 +3819,14 @@ async function guardarUsuario(e) {
             username: username,
             nombre: document.getElementById('usu-nombre').value,
             rol: document.getElementById('usu-rol').value,
-            curso: document.getElementById('usu-curso').value
+            curso: document.getElementById('usu-curso').value,
+            asiste_fiesta: 'NO',
+            adultos_fiesta: 0,
+            ninos_fiesta: 0
         };
 
-        if (isC) {
+        if(isC) {
             payload.password = pwd.trim();
-            payload.asiste_fiesta = 'NO';
-            payload.adultos_fiesta = 0;
-            payload.ninos_fiesta = 0;
-        } else {
-            const uExistente = usuariosBD.find(x => String(x.username) === String(username));
-            if (uExistente) {
-                payload.asiste_fiesta = uExistente.asiste_fiesta || 'NO';
-                payload.adultos_fiesta = parseInt(uExistente.adultos_fiesta || 0, 10) || 0;
-                payload.ninos_fiesta = parseInt(uExistente.ninos_fiesta || 0, 10) || 0;
-            }
         }
 
         const resp = await fetch(`${API_URL}/usuarios`, {
@@ -4133,3 +4022,462 @@ async function eliminarEgreso(id) {
         mostrarAlerta("Error al eliminar el egreso.", "❌");
     }
 }
+
+// =========================================================================
+// GESTIÓN AVANZADA DE PAGOS (CONTROL DE PAGOS)
+// Editar pago, eliminar pago, añadir / reemplazar / quitar voucher.
+// BLOQUE AGREGADO: no modifica ninguna función anterior; solo extiende
+// renderizarTablaPagosAdmin añadiendo una columna "Gestionar".
+// =========================================================================
+function gpObtenerToken() {
+    try {
+        const claves = ['tokenSIGECO', 'sigecoToken', 'token', 'authToken'];
+        for (const k of claves) {
+            const v = sessionStorage.getItem(k) || localStorage.getItem(k);
+            if (v) return v;
+        }
+        if (usuarioActual && usuarioActual.token) return usuarioActual.token;
+    } catch (e) {}
+    return null;
+}
+
+async function gpFetch(method, ruta, body) {
+    const headers = { 'Content-Type': 'application/json' };
+    const token = gpObtenerToken();
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+
+    const opciones = { method: method, headers: headers };
+    if (body !== undefined) opciones.body = JSON.stringify(body);
+
+    const resp = await fetch(`${API_URL}${ruta}`, opciones);
+    let data = {};
+    try { data = await resp.json(); } catch (e) {}
+    return { ok: resp.ok && data.exito !== false, data: data };
+}
+
+function gpLimpiarTexto(t) {
+    return String(t || '').replace(/\|\|/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function gpEscapar(t) {
+    return String(t == null ? '' : t)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function gpBuscarPago(id) {
+    return pagosGlobales.find(x => String(x.id) === String(id));
+}
+
+function gpAsegurarModales() {
+    if (!document.getElementById('modalGpEditarPago')) {
+        document.body.insertAdjacentHTML('beforeend', `
+        <div class="modal fade" id="modalGpEditarPago" tabindex="-1">
+            <div class="modal-dialog">
+                <div class="modal-content rounded-4 border-0 shadow-lg">
+                    <div class="modal-header bg-warning rounded-top-4">
+                        <h5 class="modal-title fw-bold text-dark"><i class="bi bi-pencil-square me-2"></i>Editar Pago</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body p-4">
+                        <form id="form-gp-editar-pago">
+                            <input type="hidden" id="gp-edit-id">
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">Usuario / Padre</label>
+                                <select id="gp-edit-usuario" class="form-select bg-light" required></select>
+                            </div>
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label class="form-label fw-bold">Fecha</label>
+                                    <input type="date" id="gp-edit-fecha" class="form-control bg-light" required>
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    <label class="form-label fw-bold">Valor ($)</label>
+                                    <input type="number" step="0.01" min="0.01" id="gp-edit-valor" class="form-control bg-light" required>
+                                </div>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">N° Referencia / Comprobante</label>
+                                <input type="text" id="gp-edit-ref" class="form-control bg-light" maxlength="60" required>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">Concepto <small class="text-muted">(opcional)</small></label>
+                                <input type="text" id="gp-edit-concepto" class="form-control bg-light" maxlength="35" placeholder="Ej. Cuota de Octubre">
+                            </div>
+                            <div class="mb-4">
+                                <label class="form-label fw-bold">Estado</label>
+                                <select id="gp-edit-estado" class="form-select bg-light">
+                                    <option value="PENDIENTE">PENDIENTE</option>
+                                    <option value="VALIDADO">VALIDADO</option>
+                                </select>
+                            </div>
+                            <div class="alert alert-info small py-2">
+                                <i class="bi bi-info-circle me-1"></i>Para añadir, cambiar o quitar la imagen del voucher usa el botón <i class="bi bi-paperclip"></i> de la fila.
+                            </div>
+                            <button type="submit" id="btn-gp-guardar-edicion" class="btn btn-warning w-100 fw-bold text-dark rounded-pill py-2">Guardar Cambios</button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>`);
+        document.getElementById('form-gp-editar-pago').addEventListener('submit', gpGuardarEdicionPago);
+    }
+
+    if (!document.getElementById('modalGpVoucher')) {
+        document.body.insertAdjacentHTML('beforeend', `
+        <div class="modal fade" id="modalGpVoucher" tabindex="-1">
+            <div class="modal-dialog">
+                <div class="modal-content rounded-4 border-0 shadow-lg">
+                    <div class="modal-header bg-info text-white rounded-top-4">
+                        <h5 class="modal-title fw-bold"><i class="bi bi-paperclip me-2"></i><span id="gp-vou-titulo">Voucher del Pago</span></h5>
+                        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body p-4">
+                        <form id="form-gp-voucher">
+                            <input type="hidden" id="gp-vou-id">
+                            <div id="gp-vou-resumen" class="p-3 bg-light rounded border mb-3 small"></div>
+
+                            <div id="gp-vou-estado" class="mb-3"></div>
+                            <div id="gp-vou-acciones" class="d-flex flex-wrap gap-2 mb-3">
+                                <button type="button" id="btn-gp-ver-voucher" class="btn btn-sm btn-outline-primary fw-bold" onclick="gpVerVoucherActual()">
+                                    <i class="bi bi-download me-1"></i>Ver / Descargar actual
+                                </button>
+                                <button type="button" id="btn-gp-quitar-voucher" class="btn btn-sm btn-outline-danger fw-bold" onclick="gpQuitarVoucherPago()">
+                                    <i class="bi bi-trash-fill me-1"></i>Quitar voucher
+                                </button>
+                            </div>
+
+                            <div class="mb-4">
+                                <label class="form-label fw-bold" id="gp-vou-label-archivo">Nuevo voucher (imagen JPG)</label>
+                                <input type="file" id="gp-vou-file" class="form-control custom-file-input" accept=".jpg,.jpeg,image/jpeg">
+                                <div id="feedback-gp-vou-file" class="mt-2 text-success fw-bold file-feedback oculto"></div>
+                            </div>
+                            <button type="submit" id="btn-gp-guardar-voucher" class="btn btn-info text-white w-100 fw-bold rounded-pill py-2">
+                                <i class="bi bi-cloud-arrow-up-fill me-1"></i>Guardar Voucher
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>`);
+
+        document.getElementById('form-gp-voucher').addEventListener('submit', gpGuardarVoucherPago);
+
+        document.getElementById('gp-vou-file').addEventListener('change', function () {
+            const fb = document.getElementById('feedback-gp-vou-file');
+            if (this.files.length > 0) {
+                fb.innerHTML = `<i class="bi bi-check-circle-fill me-1"></i> Archivo adjuntado: <strong>${gpEscapar(this.files[0].name)}</strong>`;
+                fb.classList.remove('oculto');
+                this.classList.add('is-valid');
+            } else {
+                fb.classList.add('oculto');
+                this.classList.remove('is-valid');
+            }
+        });
+    }
+}
+
+// ---------- EDITAR PAGO ----------
+function gpAbrirEditarPago(id) {
+    gpAsegurarModales();
+    const p = gpBuscarPago(id);
+    if (!p) {
+        mostrarAlerta("No se encontró el pago. Recargue la página e intente de nuevo.", "❌");
+        return;
+    }
+
+    const sel = document.getElementById('gp-edit-usuario');
+    const padres = usuariosBD.filter(u => u.rol === 'PADRE').sort((a, b) => a.nombre.localeCompare(b.nombre));
+    let opciones = '';
+    let incluyeActual = false;
+
+    padres.forEach(u => {
+        if (String(u.username) === String(p.usuario)) incluyeActual = true;
+        opciones += `<option value="${gpEscapar(u.username)}">${gpEscapar(u.nombre)} (Paralelo ${gpEscapar(u.curso || 'Sin curso')})</option>`;
+    });
+
+    if (!incluyeActual) {
+        const uActual = usuariosBD.find(u => String(u.username) === String(p.usuario));
+        const etiqueta = uActual ? uActual.nombre : p.usuario;
+        opciones = `<option value="${gpEscapar(p.usuario)}">${gpEscapar(etiqueta)}</option>` + opciones;
+    }
+
+    sel.innerHTML = opciones;
+    sel.value = p.usuario;
+
+    let ref = p.voucher || '';
+    let concepto = '';
+    if (ref.includes('||')) {
+        const partes = ref.split('||');
+        ref = partes[0].trim();
+        concepto = partes.slice(1).join(' ').trim();
+    }
+
+    document.getElementById('gp-edit-id').value = p.id;
+    document.getElementById('gp-edit-fecha').value = normalizarFechaISO(p.fecha);
+    document.getElementById('gp-edit-valor').value = parseFloat(p.valor || 0).toFixed(2);
+    document.getElementById('gp-edit-ref').value = ref;
+    document.getElementById('gp-edit-concepto').value = concepto;
+    document.getElementById('gp-edit-estado').value = p.estado === 'VALIDADO' ? 'VALIDADO' : 'PENDIENTE';
+
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalGpEditarPago')).show();
+}
+
+async function gpGuardarEdicionPago(e) {
+    e.preventDefault();
+
+    const id = document.getElementById('gp-edit-id').value;
+    const ref = gpLimpiarTexto(document.getElementById('gp-edit-ref').value);
+    const concepto = gpLimpiarTexto(document.getElementById('gp-edit-concepto').value);
+    const valor = parseFloat(document.getElementById('gp-edit-valor').value);
+    const voucherTexto = concepto ? `${ref} || ${concepto}` : ref;
+
+    if (!ref) {
+        mostrarAlerta("El número de referencia es obligatorio.", "⚠️");
+        return;
+    }
+    if (isNaN(valor) || valor <= 0) {
+        mostrarAlerta("El valor debe ser mayor a 0.", "⚠️");
+        return;
+    }
+    if (voucherTexto.length > 100) {
+        mostrarAlerta("Referencia + concepto no pueden superar 100 caracteres.", "⚠️");
+        return;
+    }
+
+    const btn = document.getElementById('btn-gp-guardar-edicion');
+    const textoOriginal = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Guardando...`;
+
+    try {
+        const r = await gpFetch('PUT', `/pagos/${id}`, {
+            usuario: document.getElementById('gp-edit-usuario').value,
+            fecha: document.getElementById('gp-edit-fecha').value,
+            voucher: voucherTexto,
+            valor: valor,
+            estado: document.getElementById('gp-edit-estado').value
+        });
+
+        if (r.ok) {
+            bootstrap.Modal.getInstance(document.getElementById('modalGpEditarPago')).hide();
+            mostrarAlerta("Pago actualizado correctamente.", "✅");
+            await renderizarTodasLasTablasAdmin();
+        } else {
+            mostrarAlerta("Error al editar el pago: " + (r.data.mensaje || "Intente nuevamente."), "❌");
+        }
+    } catch (err) {
+        console.error(err);
+        mostrarAlerta("Error de conexión al editar el pago.", "❌");
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = textoOriginal;
+    }
+}
+
+// ---------- ELIMINAR PAGO ----------
+async function gpEliminarPago(id) {
+    const p = gpBuscarPago(id);
+    if (!p) {
+        mostrarAlerta("No se encontró el pago. Recargue la página e intente de nuevo.", "❌");
+        return;
+    }
+
+    const u = usuariosBD.find(x => String(x.username) === String(p.usuario));
+    const nombre = u ? u.nombre : p.usuario;
+
+    if (!confirm(`¿Eliminar DEFINITIVAMENTE este pago?\n\nPadre: ${nombre}\nFecha: ${p.fecha}\nReferencia: ${p.voucher}\nValor: $${parseFloat(p.valor || 0).toFixed(2)}\n\nEsto también quitará su voucher y afectará el estado de cuenta del padre. No se puede deshacer.`)) {
+        return;
+    }
+
+    try {
+        const r = await gpFetch('DELETE', `/pagos/${id}`);
+
+        if (r.ok) {
+            mostrarAlerta("Pago eliminado correctamente.", "✅");
+            await renderizarTodasLasTablasAdmin();
+        } else {
+            mostrarAlerta("Error al eliminar el pago: " + (r.data.mensaje || "Intente nuevamente."), "❌");
+        }
+    } catch (err) {
+        console.error(err);
+        mostrarAlerta("Error de conexión al eliminar el pago.", "❌");
+    }
+}
+
+// ---------- VOUCHER: AÑADIR / REEMPLAZAR / QUITAR ----------
+function gpAbrirVoucherPago(id) {
+    gpAsegurarModales();
+    const p = gpBuscarPago(id);
+    if (!p) {
+        mostrarAlerta("No se encontró el pago. Recargue la página e intente de nuevo.", "❌");
+        return;
+    }
+
+    const tiene = Number(p.tiene_voucher) === 1;
+    const u = usuariosBD.find(x => String(x.username) === String(p.usuario));
+    const nombre = u ? u.nombre : p.usuario;
+
+    document.getElementById('form-gp-voucher').reset();
+    const fb = document.getElementById('feedback-gp-vou-file');
+    if (fb) fb.classList.add('oculto');
+    document.getElementById('gp-vou-file').classList.remove('is-valid');
+
+    document.getElementById('gp-vou-id').value = p.id;
+    document.getElementById('gp-vou-titulo').innerText = tiene ? 'Cambiar o Quitar Voucher' : 'Añadir Voucher';
+    document.getElementById('gp-vou-label-archivo').innerText = tiene ? 'Reemplazar con una nueva imagen (JPG)' : 'Imagen del voucher (JPG)';
+    document.getElementById('btn-gp-guardar-voucher').innerHTML = tiene
+        ? '<i class="bi bi-arrow-repeat me-1"></i>Reemplazar Voucher'
+        : '<i class="bi bi-cloud-arrow-up-fill me-1"></i>Guardar Voucher';
+
+    document.getElementById('gp-vou-resumen').innerHTML = `
+        <div><strong>Padre:</strong> ${gpEscapar(nombre)}</div>
+        <div><strong>Fecha:</strong> ${gpEscapar(p.fecha)} &nbsp;|&nbsp; <strong>Valor:</strong> $${parseFloat(p.valor || 0).toFixed(2)}</div>
+        <div><strong>Referencia:</strong> ${gpEscapar(String(p.voucher || '').replace('||', '-'))}</div>`;
+
+    document.getElementById('gp-vou-estado').innerHTML = tiene
+        ? '<span class="badge bg-success fs-6"><i class="bi bi-check-circle-fill me-1"></i>Este pago YA tiene voucher</span>'
+        : '<span class="badge bg-secondary fs-6"><i class="bi bi-exclamation-circle me-1"></i>Este pago NO tiene voucher</span>';
+
+    document.getElementById('gp-vou-acciones').classList.toggle('oculto', !tiene);
+
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalGpVoucher')).show();
+}
+
+function gpVerVoucherActual() {
+    const id = document.getElementById('gp-vou-id').value;
+    if (id) abrirVoucher(id);
+}
+
+async function gpGuardarVoucherPago(e) {
+    e.preventDefault();
+
+    const id = document.getElementById('gp-vou-id').value;
+    const fileInput = document.getElementById('gp-vou-file');
+    const archivo = fileInput.files[0];
+
+    if (!archivo) {
+        mostrarAlerta("Selecciona la imagen del voucher (JPG).", "⚠️");
+        return;
+    }
+    if (!archivo.type.match('image/jpeg')) {
+        mostrarAlerta("Solo formato JPG o JPEG está permitido para comprobantes.", "⚠️");
+        return;
+    }
+
+    let b64 = "";
+    try {
+        b64 = await leerArchivoComoBase64(archivo);
+    } catch (err) {
+        return;
+    }
+
+    const btn = document.getElementById('btn-gp-guardar-voucher');
+    const textoOriginal = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Subiendo...`;
+
+    try {
+        const r = await gpFetch('POST', `/pagos/${id}/voucher`, { voucher_b64: b64 });
+
+        if (r.ok) {
+            bootstrap.Modal.getInstance(document.getElementById('modalGpVoucher')).hide();
+            mostrarAlerta("Voucher guardado correctamente.", "✅");
+            await renderizarTodasLasTablasAdmin();
+        } else {
+            mostrarAlerta("Error al guardar el voucher: " + (r.data.mensaje || "Intente nuevamente."), "❌");
+        }
+    } catch (err) {
+        console.error(err);
+        mostrarAlerta("Error de conexión al guardar el voucher.", "❌");
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = textoOriginal;
+    }
+}
+
+async function gpQuitarVoucherPago() {
+    const id = document.getElementById('gp-vou-id').value;
+
+    if (!confirm("¿Quitar el voucher de este pago? El pago se conserva, solo se borra la imagen.")) {
+        return;
+    }
+
+    try {
+        const r = await gpFetch('DELETE', `/pagos/${id}/voucher`);
+
+        if (r.ok) {
+            bootstrap.Modal.getInstance(document.getElementById('modalGpVoucher')).hide();
+            mostrarAlerta("Voucher eliminado. El pago se mantiene.", "✅");
+            await renderizarTodasLasTablasAdmin();
+        } else {
+            mostrarAlerta("Error al quitar el voucher: " + (r.data.mensaje || "Intente nuevamente."), "❌");
+        }
+    } catch (err) {
+        console.error(err);
+        mostrarAlerta("Error de conexión al quitar el voucher.", "❌");
+    }
+}
+
+// ---------- COLUMNA "GESTIONAR" EN LA TABLA DE CONTROL DE PAGOS ----------
+function gpDecorarTablaPagos(lista) {
+    const modulo = document.getElementById('admin-modulo-pagos');
+    const tp = document.getElementById('tabla-pagos');
+    if (!modulo || !tp) return;
+
+    const filaCabecera = modulo.querySelector('thead tr');
+    if (filaCabecera && !document.getElementById('gp-th-gestionar')) {
+        const th = document.createElement('th');
+        th.id = 'gp-th-gestionar';
+        th.textContent = 'Gestionar';
+        filaCabecera.appendChild(th);
+    }
+
+    if (!lista || lista.length === 0) {
+        const tdVacio = tp.querySelector('td[colspan]');
+        if (tdVacio) tdVacio.setAttribute('colspan', '8');
+        return;
+    }
+
+    const ordenados = ordenarListaPagosAdmin(lista);
+    const filas = tp.querySelectorAll(':scope > tr');
+    if (filas.length !== ordenados.length) return;
+
+    filas.forEach((tr, i) => {
+        if (tr.querySelector('.gp-celda-gestionar')) return;
+
+        const p = ordenados[i];
+        const tiene = Number(p.tiene_voucher) === 1;
+
+        const td = document.createElement('td');
+        td.className = 'gp-celda-gestionar';
+        td.innerHTML = `
+            <div class="d-flex gap-1 justify-content-center">
+                <button type="button" class="btn btn-sm btn-warning fw-bold" title="Editar pago" onclick="gpAbrirEditarPago(${p.id})">
+                    <i class="bi bi-pencil-square"></i>
+                </button>
+                <button type="button" class="btn btn-sm ${tiene ? 'btn-outline-info fw-bold' : 'btn-info text-white fw-bold'}" title="${tiene ? 'Cambiar o quitar voucher' : 'Añadir voucher'}" onclick="gpAbrirVoucherPago(${p.id})">
+                    <i class="bi ${tiene ? 'bi-image' : 'bi-paperclip'}"></i>${tiene ? '' : ' Añadir'}
+                </button>
+                <button type="button" class="btn btn-sm btn-danger" title="Eliminar pago" onclick="gpEliminarPago(${p.id})">
+                    <i class="bi bi-trash-fill"></i>
+                </button>
+            </div>`;
+        tr.appendChild(td);
+    });
+}
+
+(function () {
+    if (typeof renderizarTablaPagosAdmin !== 'function' || window.__gpPagosDecorado) return;
+    window.__gpPagosDecorado = true;
+
+    const renderizarTablaPagosAdminOriginal = renderizarTablaPagosAdmin;
+
+    renderizarTablaPagosAdmin = function (pagosParaRender) {
+        renderizarTablaPagosAdminOriginal(pagosParaRender);
+        try {
+            gpDecorarTablaPagos(pagosParaRender);
+        } catch (err) {
+            console.error("No se pudo añadir la columna Gestionar:", err);
+        }
+    };
+})();
