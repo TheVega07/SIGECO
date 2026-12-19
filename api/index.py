@@ -965,108 +965,6 @@ def estado_gasto():
             conexion.close()
 
 
-MAX_RUBROS_EXCEL = 500
-
-
-@app.route("/api/gastos/excel", methods=["POST"])
-@requiere_auth(admin_only=True)
-def asignar_gastos_excel():
-    """
-    Carga masiva desde Excel (bloque agregado).
-    Recibe una lista de rubros (concepto, valor y su propia fecha) y los asigna a TODOS los
-    padres activos o a una lista de usuarios, en una sola transacción (todo o nada).
-    """
-    data = obtener_json()
-    if not data:
-        return jsonify({"exito": False, "mensaje": "JSON inválido."}), 400
-
-    destino = data.get("usuarios")
-    rubros_raw = data.get("rubros")
-
-    if not isinstance(rubros_raw, list) or not rubros_raw:
-        return jsonify({"exito": False, "mensaje": "No se recibieron rubros para cargar."}), 400
-    if len(rubros_raw) > MAX_RUBROS_EXCEL:
-        return jsonify({"exito": False, "mensaje": f"Máximo {MAX_RUBROS_EXCEL} rubros por carga."}), 400
-    if destino != "TODOS" and (not isinstance(destino, list) or not destino):
-        return jsonify({"exito": False, "mensaje": "Debe indicar a quién asignar los rubros."}), 400
-
-    rubros = []
-    for numero, r in enumerate(rubros_raw, start=1):
-        if not isinstance(r, dict):
-            return jsonify({"exito": False, "mensaje": f"Rubro #{numero} inválido."}), 400
-
-        concepto = str(r.get("concepto", "")).strip()
-        valor = parse_decimal_no_negativo(r.get("valor"), permitir_cero=False)
-        fecha = str(r.get("fecha", "")).strip()
-
-        try:
-            datetime.date.fromisoformat(fecha)
-        except ValueError:
-            return jsonify({"exito": False, "mensaje": f"Rubro #{numero}: fecha inválida."}), 400
-
-        if not concepto or len(concepto) > 255 or valor is None:
-            return jsonify({"exito": False, "mensaje": f"Rubro #{numero}: concepto o valor inválido."}), 400
-
-        rubros.append((concepto, valor, fecha))
-
-    conexion, cursor = None, None
-    try:
-        conexion = get_db_connection()
-        cursor = conexion.cursor(dictionary=True)
-
-        if destino == "TODOS":
-            cursor.execute("SELECT username FROM usuarios WHERE rol='PADRE' AND estado='ACTIVO'")
-            usuarios_validos = [row["username"] for row in cursor.fetchall()]
-        else:
-            usuarios_unicos = list(dict.fromkeys(str(u).strip() for u in destino if str(u).strip()))
-            if not usuarios_unicos:
-                return jsonify({"exito": False, "mensaje": "La lista de usuarios no contiene valores válidos."}), 400
-            placeholders = ", ".join(["%s"] * len(usuarios_unicos))
-            cursor.execute(
-                f"SELECT username FROM usuarios WHERE username IN ({placeholders}) AND estado='ACTIVO'",
-                tuple(usuarios_unicos),
-            )
-            activos = {row["username"] for row in cursor.fetchall()}
-            usuarios_validos = [u for u in usuarios_unicos if u in activos]
-
-        if not usuarios_validos:
-            return jsonify({"exito": False, "mensaje": "No hay padres activos a quienes asignar los rubros."}), 404
-
-        sql = (
-            "INSERT INTO gastos_padres (username, concepto, valor, fecha, estado) "
-            "VALUES (%s, %s, %s, %s, 'PENDIENTE')"
-        )
-        valores = [
-            (usuario, concepto, valor, fecha)
-            for usuario in usuarios_validos
-            for (concepto, valor, fecha) in rubros
-        ]
-        cursor.executemany(sql, valores)
-        conexion.commit()
-
-        return (
-            jsonify(
-                {
-                    "exito": True,
-                    "insertados": len(valores),
-                    "padres": len(usuarios_validos),
-                    "rubros": len(rubros),
-                }
-            ),
-            201,
-        )
-    except Exception:
-        if conexion:
-            conexion.rollback()
-        logger.exception("Error en asignar_gastos_excel")
-        return jsonify({"exito": False, "mensaje": "Error interno al cargar los rubros del Excel."}), 500
-    finally:
-        if cursor:
-            cursor.close()
-        if conexion:
-            conexion.close()
-
-
 @app.route("/api/gastos/<int:id>", methods=["DELETE"])
 @requiere_auth(admin_only=True)
 def eliminar_gasto(id):
@@ -1322,6 +1220,104 @@ def eliminar_voucher_pago(id):
             conexion.rollback()
         logger.exception("Error en eliminar_voucher_pago")
         return jsonify({"exito": False, "mensaje": "Error interno al eliminar el voucher."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
+MAX_PAGOS_EXCEL = 1000
+
+
+@app.route("/api/pagos/excel", methods=["POST"])
+@requiere_auth(admin_only=True)
+def registrar_pagos_excel():
+    """
+    Carga masiva de abonos desde Excel (bloque agregado).
+    Recibe una lista de pagos (usuario, fecha, voucher, valor) y los registra todos en una sola
+    transacción (todo o nada). Si 'validar' es true quedan como VALIDADO, si no como PENDIENTE.
+    """
+    data = obtener_json()
+    if not data:
+        return jsonify({"exito": False, "mensaje": "JSON inválido."}), 400
+
+    pagos_raw = data.get("pagos")
+    validar = data.get("validar") is True
+
+    if not isinstance(pagos_raw, list) or not pagos_raw:
+        return jsonify({"exito": False, "mensaje": "No se recibieron abonos para cargar."}), 400
+    if len(pagos_raw) > MAX_PAGOS_EXCEL:
+        return jsonify({"exito": False, "mensaje": f"Máximo {MAX_PAGOS_EXCEL} abonos por carga."}), 400
+
+    pagos = []
+    for numero, p in enumerate(pagos_raw, start=1):
+        if not isinstance(p, dict):
+            return jsonify({"exito": False, "mensaje": f"Abono #{numero} inválido."}), 400
+
+        usuario = str(p.get("usuario", "")).strip()
+        fecha = str(p.get("fecha", "")).strip()
+        voucher = str(p.get("voucher", "")).strip()
+        valor = parse_decimal_no_negativo(p.get("valor"), permitir_cero=False)
+
+        try:
+            datetime.date.fromisoformat(fecha)
+        except ValueError:
+            return jsonify({"exito": False, "mensaje": f"Abono #{numero}: fecha inválida."}), 400
+
+        if not usuario or not voucher or len(voucher) > 100 or valor is None:
+            return jsonify({"exito": False, "mensaje": f"Abono #{numero}: datos incompletos o inválidos."}), 400
+
+        pagos.append((usuario, fecha, voucher, valor))
+
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor()
+
+        usuarios_unicos = list(dict.fromkeys(p[0] for p in pagos))
+        placeholders = ", ".join(["%s"] * len(usuarios_unicos))
+        cursor.execute(
+            f"SELECT username FROM usuarios WHERE username IN ({placeholders})",
+            tuple(usuarios_unicos),
+        )
+        existentes = {fila[0] for fila in cursor.fetchall()}
+        faltantes = [u for u in usuarios_unicos if u not in existentes]
+        if faltantes:
+            return (
+                jsonify(
+                    {
+                        "exito": False,
+                        "mensaje": "Usuarios no encontrados: " + ", ".join(faltantes[:5]),
+                    }
+                ),
+                400,
+            )
+
+        estado = "VALIDADO" if validar else "PENDIENTE"
+        sql = (
+            "INSERT INTO pagos (usuario, fecha, voucher, valor, estado, voucher_b64) "
+            "VALUES (%s, %s, %s, %s, %s, '')"
+        )
+        cursor.executemany(sql, [(u, f, v, val, estado) for (u, f, v, val) in pagos])
+        conexion.commit()
+
+        return (
+            jsonify(
+                {
+                    "exito": True,
+                    "insertados": len(pagos),
+                    "padres": len(usuarios_unicos),
+                    "estado": estado,
+                }
+            ),
+            201,
+        )
+    except Exception:
+        if conexion:
+            conexion.rollback()
+        logger.exception("Error en registrar_pagos_excel")
+        return jsonify({"exito": False, "mensaje": "Error interno al cargar los abonos del Excel."}), 500
     finally:
         if cursor:
             cursor.close()
