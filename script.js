@@ -4466,6 +4466,59 @@ function gpDecorarTablaPagos(lista) {
     });
 }
 
+// =========================================================================
+// AUTENTICACIÓN POR TOKEN (BLOQUE AGREGADO)
+// El backend exige "Authorization: Bearer <token>". Este bloque:
+//  1) captura el token que devuelve /api/login,
+//  2) lo envía automáticamente en todas las llamadas a /api/,
+//  3) si el servidor responde 401 (sesión vencida o sin token), cierra la
+//     sesión local y vuelve al login.
+// No modifica ninguna función anterior.
+// =========================================================================
+(function () {
+    if (window.__sigecoFetchToken) return;
+    window.__sigecoFetchToken = true;
+
+    const fetchOriginal = window.fetch.bind(window);
+    let recargando = false;
+
+    window.fetch = async function (input, init) {
+        const url = typeof input === 'string' ? input : ((input && input.url) || '');
+        const esApi = url.indexOf(API_URL + '/') === 0;
+        const esLogin = url.indexOf(API_URL + '/login') === 0;
+
+        if (esApi && !esLogin) {
+            const token = gpObtenerToken();
+            if (token) {
+                init = Object.assign({}, init);
+                const headers = new Headers(init.headers || {});
+                if (!headers.has('Authorization')) {
+                    headers.set('Authorization', 'Bearer ' + token);
+                }
+                init.headers = headers;
+            }
+        }
+
+        const respuesta = await fetchOriginal(input, init);
+
+        if (esLogin) {
+            try {
+                const data = await respuesta.clone().json();
+                if (data && data.token) {
+                    sessionStorage.setItem('tokenSIGECO', data.token);
+                }
+            } catch (e) {}
+        } else if (esApi && respuesta.status === 401 && !recargando) {
+            recargando = true;
+            sessionStorage.removeItem('sesionSIGECO');
+            sessionStorage.removeItem('tokenSIGECO');
+            location.reload();
+        }
+
+        return respuesta;
+    };
+})();
+
 (function () {
     if (typeof renderizarTablaPagosAdmin !== 'function' || window.__gpPagosDecorado) return;
     window.__gpPagosDecorado = true;
