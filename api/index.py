@@ -1063,6 +1063,165 @@ def validar_pago():
             conexion.close()
 
 
+# ==========================================
+# GESTIÓN AVANZADA DE PAGOS (SOLO ADMIN): EDITAR, ELIMINAR Y ADMINISTRAR VOUCHER
+# (Bloque agregado: no altera ninguna ruta anterior)
+# ==========================================
+ESTADOS_PAGO_VALIDOS = {"PENDIENTE", "VALIDADO"}
+PREFIJO_VOUCHER_JPG = "data:image/jpeg;base64,"
+
+
+def validar_voucher_b64(valor):
+    """Valida que el voucher sea una imagen JPG/JPEG en formato data URL. Retorna (valor, error)."""
+    if not isinstance(valor, str):
+        return None, "Voucher inválido."
+    valor = valor.strip()
+    if not valor.lower().startswith(PREFIJO_VOUCHER_JPG):
+        return None, "El voucher debe ser una imagen en formato JPG o JPEG."
+    if len(valor) <= len(PREFIJO_VOUCHER_JPG) + 10:
+        return None, "El archivo del voucher está vacío."
+    return valor, None
+
+
+@app.route("/api/pagos/<int:id>", methods=["PUT"])
+@requiere_auth(admin_only=True)
+def editar_pago(id):
+    data = obtener_json()
+    if not data:
+        return jsonify({"exito": False, "mensaje": "JSON inválido."}), 400
+
+    usuario_nuevo = str(data.get("usuario", "")).strip()
+    fecha = str(data.get("fecha", "")).strip()
+    voucher = str(data.get("voucher", "")).strip()
+    valor = parse_decimal_no_negativo(data.get("valor"), permitir_cero=False)
+    estado = str(data.get("estado", "")).strip().upper()
+
+    if not fecha or not voucher or valor is None:
+        return jsonify({"exito": False, "mensaje": "Datos incompletos o valor inválido (> 0)."}), 400
+    if len(voucher) > 100:
+        return jsonify({"exito": False, "mensaje": "La referencia/concepto no puede superar 100 caracteres."}), 400
+    if estado not in ESTADOS_PAGO_VALIDOS:
+        return jsonify({"exito": False, "mensaje": "Estado de pago no válido."}), 400
+    try:
+        datetime.date.fromisoformat(fecha)
+    except ValueError:
+        return jsonify({"exito": False, "mensaje": "Fecha inválida (use AAAA-MM-DD)."}), 400
+
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor()
+
+        cursor.execute("SELECT usuario FROM pagos WHERE id = %s", (id,))
+        fila = cursor.fetchone()
+        if not fila:
+            return jsonify({"exito": False, "mensaje": "Pago no encontrado."}), 404
+
+        usuario_final = usuario_nuevo or fila[0]
+        if usuario_final != fila[0] and not registro_existe(cursor, "usuarios", "username", usuario_final):
+            return jsonify({"exito": False, "mensaje": "El usuario indicado no existe."}), 400
+
+        cursor.execute(
+            "UPDATE pagos SET usuario = %s, fecha = %s, voucher = %s, valor = %s, estado = %s WHERE id = %s",
+            (usuario_final, fecha, voucher, valor, estado, id),
+        )
+        conexion.commit()
+        return jsonify({"exito": True}), 200
+    except Exception:
+        if conexion:
+            conexion.rollback()
+        logger.exception("Error en editar_pago")
+        return jsonify({"exito": False, "mensaje": "Error interno al editar el pago."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
+@app.route("/api/pagos/<int:id>", methods=["DELETE"])
+@requiere_auth(admin_only=True)
+def eliminar_pago(id):
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor()
+        cursor.execute("DELETE FROM pagos WHERE id = %s", (id,))
+        if cursor.rowcount == 0:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Pago no encontrado."}), 404
+        conexion.commit()
+        return jsonify({"exito": True}), 200
+    except Exception:
+        if conexion:
+            conexion.rollback()
+        logger.exception("Error en eliminar_pago")
+        return jsonify({"exito": False, "mensaje": "Error interno al eliminar el pago."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
+@app.route("/api/pagos/<int:id>/voucher", methods=["POST"])
+@requiere_auth(admin_only=True)
+def guardar_voucher_pago(id):
+    """Añade un voucher a un pago que no lo tiene, o reemplaza el existente."""
+    data = obtener_json()
+    if not data:
+        return jsonify({"exito": False, "mensaje": "JSON inválido."}), 400
+
+    voucher_b64, error = validar_voucher_b64(data.get("voucher_b64"))
+    if error:
+        return jsonify({"exito": False, "mensaje": error}), 400
+
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor()
+        if not registro_existe(cursor, "pagos", "id", id):
+            return jsonify({"exito": False, "mensaje": "Pago no encontrado."}), 404
+        cursor.execute("UPDATE pagos SET voucher_b64 = %s WHERE id = %s", (voucher_b64, id))
+        conexion.commit()
+        return jsonify({"exito": True}), 200
+    except Exception:
+        if conexion:
+            conexion.rollback()
+        logger.exception("Error en guardar_voucher_pago")
+        return jsonify({"exito": False, "mensaje": "Error interno al guardar el voucher."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
+@app.route("/api/pagos/<int:id>/voucher", methods=["DELETE"])
+@requiere_auth(admin_only=True)
+def eliminar_voucher_pago(id):
+    """Quita solo la imagen del voucher; el pago se conserva."""
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor()
+        if not registro_existe(cursor, "pagos", "id", id):
+            return jsonify({"exito": False, "mensaje": "Pago no encontrado."}), 404
+        cursor.execute("UPDATE pagos SET voucher_b64 = '' WHERE id = %s", (id,))
+        conexion.commit()
+        return jsonify({"exito": True}), 200
+    except Exception:
+        if conexion:
+            conexion.rollback()
+        logger.exception("Error en eliminar_voucher_pago")
+        return jsonify({"exito": False, "mensaje": "Error interno al eliminar el voucher."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
 @app.route("/api/egresos", methods=["POST"])
 @requiere_auth(admin_only=True)
 def registrar_egreso():
