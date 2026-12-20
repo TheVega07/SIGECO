@@ -965,6 +965,91 @@ def estado_gasto():
             conexion.close()
 
 
+import re as _re
+
+SUFIJOS_ABONO_REGEX = _re.compile(r"(\s*\((?:Saldo Pendiente|Abono Asignado)\))+\s*$", _re.IGNORECASE)
+
+
+@app.route("/api/gastos/abonar", methods=["POST"])
+@requiere_auth(admin_only=True)
+def abonar_gasto_parcial():
+    """
+    Abono parcial a un rubro con el monto que elija el administrador (bloque agregado).
+    - Si monto == valor pendiente: el rubro queda PAGADO.
+    - Si monto < valor: el rubro se divide en dos filas, todo en una sola transacción:
+        * "<concepto> (Abono Asignado)"  -> PAGADO, por el monto abonado
+        * "<concepto> (Saldo Pendiente)" -> PENDIENTE, por lo que falta (conserva el id original)
+    La suma de ambas filas es igual al valor original, por lo que el total del padre no cambia.
+    """
+    data = obtener_json()
+    if not data:
+        return jsonify({"exito": False, "mensaje": "JSON inválido."}), 400
+
+    gasto_id = parse_entero_no_negativo(data.get("id"), permitir_cero=False)
+    monto = parse_decimal_no_negativo(data.get("monto"), permitir_cero=False)
+
+    if gasto_id is None or monto is None:
+        return jsonify({"exito": False, "mensaje": "Rubro y monto (> 0) son obligatorios."}), 400
+
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor(dictionary=True)
+
+        cursor.execute(
+            "SELECT id, username, concepto, valor, estado, fecha FROM gastos_padres WHERE id = %s FOR UPDATE",
+            (gasto_id,),
+        )
+        gasto = cursor.fetchone()
+        if not gasto:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Rubro no encontrado."}), 404
+
+        if str(gasto.get("estado") or "").upper() != "PENDIENTE":
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Este rubro ya está pagado."}), 400
+
+        valor = Decimal(str(gasto["valor"] or 0)).quantize(Decimal("0.01"))
+        if monto > valor:
+            conexion.rollback()
+            return jsonify(
+                {"exito": False, "mensaje": f"El abono no puede superar el valor pendiente (${valor})."}
+            ), 400
+
+        if monto == valor:
+            cursor.execute("UPDATE gastos_padres SET estado = 'PAGADO' WHERE id = %s", (gasto_id,))
+            conexion.commit()
+            return jsonify({"exito": True, "completo": True, "restante": 0.0}), 200
+
+        restante = valor - monto
+        base = SUFIJOS_ABONO_REGEX.sub("", str(gasto["concepto"] or "")).strip() or "Rubro"
+
+        concepto_abono = f"{base[:220]} (Abono Asignado)"
+        concepto_restante = f"{base[:220]} (Saldo Pendiente)"
+
+        cursor.execute(
+            "UPDATE gastos_padres SET concepto = %s, valor = %s WHERE id = %s",
+            (concepto_restante, restante, gasto_id),
+        )
+        cursor.execute(
+            "INSERT INTO gastos_padres (username, concepto, valor, estado, fecha) "
+            "VALUES (%s, %s, %s, 'PAGADO', %s)",
+            (gasto["username"], concepto_abono, monto, gasto["fecha"]),
+        )
+        conexion.commit()
+        return jsonify({"exito": True, "completo": False, "restante": float(restante)}), 200
+    except Exception:
+        if conexion:
+            conexion.rollback()
+        logger.exception("Error en abonar_gasto_parcial")
+        return jsonify({"exito": False, "mensaje": "Error interno al registrar el abono."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
 @app.route("/api/gastos/<int:id>", methods=["DELETE"])
 @requiere_auth(admin_only=True)
 def eliminar_gasto(id):
