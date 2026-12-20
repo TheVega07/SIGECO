@@ -5172,3 +5172,235 @@ function cmpInyectarBoton() {
     contenedor.appendChild(btn);
     contenedor.appendChild(btnRegistrar);
 }
+
+// =========================================================================
+// ABONO PARCIAL CON EL MONTO QUE ELIJA EL ADMINISTRADOR (GASTOS A PADRES)
+// Cada deuda PENDIENTE muestra un botón "Abonar monto": el admin escribe cuánto
+// abonar (ej. $5 de un abrigo) y el rubro se divide en "(Abono Asignado)" PAGADO
+// y "(Saldo Pendiente)" PENDIENTE. BLOQUE AGREGADO: no modifica código anterior.
+// =========================================================================
+function abSaldoAFavorPadre(username) {
+    const sumPagos = pagosGlobales
+        .filter(p => String(p.usuario) === String(username) && p.estado === 'VALIDADO')
+        .reduce((s, p) => s + parseFloat(p.valor || 0), 0);
+    const sumPagados = gastosPadres
+        .filter(g => String(g.username) === String(username) && g.estado === 'PAGADO')
+        .reduce((s, g) => s + parseFloat(g.valor || 0), 0);
+    return Math.max(0, Math.round((sumPagos - sumPagados) * 100) / 100);
+}
+
+function abAsegurarModal() {
+    if (document.getElementById('modalAbonoGasto')) return;
+
+    document.body.insertAdjacentHTML('beforeend', `
+    <div class="modal fade" id="modalAbonoGasto" tabindex="-1">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content rounded-4 border-0 shadow-lg">
+                <div class="modal-header bg-info rounded-top-4">
+                    <h5 class="modal-title fw-bold text-dark"><i class="bi bi-cash-stack me-2"></i>Abonar a un Rubro</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <form id="form-abono-gasto">
+                        <input type="hidden" id="ab-id">
+                        <input type="hidden" id="ab-valor">
+                        <input type="hidden" id="ab-saldo">
+
+                        <div id="ab-info" class="p-3 bg-light rounded border mb-3 small"></div>
+
+                        <label class="form-label fw-bold">¿Cuánto desea abonar? ($)</label>
+                        <input type="number" step="0.01" min="0.01" id="ab-monto" class="form-control form-control-lg text-center fw-bold text-primary mb-2" oninput="abActualizarResumen()" required>
+
+                        <div class="d-flex flex-wrap gap-2 mb-3">
+                            <button type="button" id="ab-btn-saldo" class="btn btn-sm btn-outline-success fw-bold" onclick="abUsarSaldo()"></button>
+                            <button type="button" id="ab-btn-todo" class="btn btn-sm btn-outline-primary fw-bold" onclick="abUsarTodo()"></button>
+                        </div>
+
+                        <div id="ab-resumen" class="small fw-bold mb-3" style="min-height: 44px;"></div>
+
+                        <button type="submit" id="btn-ab-submit" class="btn btn-info text-dark w-100 fw-bold rounded-pill py-2">
+                            <i class="bi bi-check-circle-fill me-1"></i>Registrar Abono
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>`);
+
+    document.getElementById('form-abono-gasto').addEventListener('submit', abProcesarAbono);
+}
+
+function abAbrirModal(id) {
+    abAsegurarModal();
+
+    const g = gastosPadres.find(x => String(x.id) === String(id));
+    if (!g || g.estado !== 'PENDIENTE') {
+        mostrarAlerta("Este rubro ya no está pendiente. Actualice la lista.", "⚠️");
+        return;
+    }
+
+    const u = usuariosBD.find(x => String(x.username) === String(g.username));
+    const valor = parseFloat(g.valor || 0);
+    const saldo = abSaldoAFavorPadre(g.username);
+
+    document.getElementById('ab-id').value = g.id;
+    document.getElementById('ab-valor').value = valor.toFixed(2);
+    document.getElementById('ab-saldo').value = saldo.toFixed(2);
+
+    document.getElementById('ab-info').innerHTML = `
+        <div><strong>Padre:</strong> ${gpEscapar(u ? u.nombre : g.username)}</div>
+        <div><strong>Rubro:</strong> ${gpEscapar(g.concepto)}</div>
+        <div><strong>Valor pendiente:</strong> <span class="text-danger fw-bold">$${valor.toFixed(2)}</span></div>
+        <div><strong>Saldo a favor disponible:</strong> <span class="text-success fw-bold">$${saldo.toFixed(2)}</span></div>`;
+
+    const monto = document.getElementById('ab-monto');
+    monto.max = valor.toFixed(2);
+    monto.value = '';
+
+    const btnSaldo = document.getElementById('ab-btn-saldo');
+    const montoSaldo = Math.min(saldo, valor);
+    btnSaldo.innerHTML = `<i class="bi bi-wallet2 me-1"></i>Usar saldo a favor ($${montoSaldo.toFixed(2)})`;
+    btnSaldo.classList.toggle('oculto', montoSaldo <= 0);
+
+    document.getElementById('ab-btn-todo').innerHTML = `<i class="bi bi-check-all me-1"></i>Pagar todo ($${valor.toFixed(2)})`;
+
+    abActualizarResumen();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalAbonoGasto')).show();
+    setTimeout(() => monto.focus(), 400);
+}
+
+function abUsarSaldo() {
+    const valor = parseFloat(document.getElementById('ab-valor').value);
+    const saldo = parseFloat(document.getElementById('ab-saldo').value);
+    document.getElementById('ab-monto').value = Math.min(valor, saldo).toFixed(2);
+    abActualizarResumen();
+}
+
+function abUsarTodo() {
+    document.getElementById('ab-monto').value = parseFloat(document.getElementById('ab-valor').value).toFixed(2);
+    abActualizarResumen();
+}
+
+function abActualizarResumen() {
+    const el = document.getElementById('ab-resumen');
+    const btn = document.getElementById('btn-ab-submit');
+    if (!el || !btn) return;
+
+    const valor = parseFloat(document.getElementById('ab-valor').value);
+    const saldo = parseFloat(document.getElementById('ab-saldo').value);
+    const monto = parseFloat(document.getElementById('ab-monto').value);
+
+    btn.disabled = false;
+
+    if (isNaN(monto) || monto <= 0) {
+        el.innerHTML = '<span class="text-muted">Escriba el monto que desea abonar.</span>';
+        btn.disabled = true;
+        return;
+    }
+
+    if (monto > valor + 0.0001) {
+        el.innerHTML = `<span class="text-danger"><i class="bi bi-x-circle-fill me-1"></i>El abono no puede superar el valor pendiente ($${valor.toFixed(2)}).</span>`;
+        btn.disabled = true;
+        return;
+    }
+
+    const restante = Math.round((valor - monto) * 100) / 100;
+    let html = restante <= 0
+        ? '<span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>Con este monto el rubro queda PAGADO completo.</span>'
+        : `<span class="text-primary"><i class="bi bi-info-circle-fill me-1"></i>Se abonan $${monto.toFixed(2)} y quedan pendientes <span class="text-danger">$${restante.toFixed(2)}</span>.</span>`;
+
+    if (monto > saldo + 0.0001) {
+        html += `<br><span class="text-warning-emphasis"><i class="bi bi-exclamation-triangle-fill me-1"></i>Supera el saldo a favor del padre ($${saldo.toFixed(2)}).</span>`;
+    }
+
+    el.innerHTML = html;
+}
+
+async function abProcesarAbono(e) {
+    e.preventDefault();
+
+    const id = document.getElementById('ab-id').value;
+    const valor = parseFloat(document.getElementById('ab-valor').value);
+    const saldo = parseFloat(document.getElementById('ab-saldo').value);
+    const monto = Math.round(parseFloat(document.getElementById('ab-monto').value) * 100) / 100;
+
+    if (isNaN(monto) || monto <= 0 || monto > valor + 0.0001) {
+        mostrarAlerta("Ingrese un monto válido (mayor a 0 y sin superar el valor pendiente).", "⚠️");
+        return;
+    }
+
+    if (monto > saldo + 0.0001) {
+        if (!confirm(`El padre solo tiene $${saldo.toFixed(2)} de saldo a favor disponible y usted va a abonar $${monto.toFixed(2)}.\n\n¿Registrar el abono de todas formas?`)) {
+            return;
+        }
+    }
+
+    const btn = document.getElementById('btn-ab-submit');
+    const textoOriginal = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Guardando...`;
+
+    try {
+        const r = await gpFetch('POST', '/gastos/abonar', { id: id, monto: monto });
+
+        if (r.ok) {
+            bootstrap.Modal.getInstance(document.getElementById('modalAbonoGasto')).hide();
+            mostrarAlerta(
+                r.data.completo
+                    ? "Rubro pagado completamente."
+                    : `Abono de $${monto.toFixed(2)} registrado. Quedan pendientes $${Number(r.data.restante).toFixed(2)}.`,
+                "✅"
+            );
+            await renderizarTodasLasTablasAdmin();
+        } else {
+            mostrarAlerta("Error al registrar el abono: " + (r.data.mensaje || "Intente nuevamente."), "❌");
+        }
+    } catch (err) {
+        console.error(err);
+        mostrarAlerta("Error de conexión al registrar el abono.", "❌");
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = textoOriginal;
+    }
+}
+
+function abDecorarDetalleGastos() {
+    const tbody = document.getElementById('tabla-detalle-gastos');
+    if (!tbody) return;
+
+    tbody.querySelectorAll('tr').forEach(tr => {
+        const chk = tr.querySelector('.chk-gasto-item');
+        if (!chk || tr.querySelector('.ab-btn-abonar')) return;
+
+        const g = gastosPadres.find(x => String(x.id) === String(chk.value));
+        if (!g || g.estado !== 'PENDIENTE') return;
+
+        const cont = tr.querySelector('td:last-child .d-flex');
+        if (!cont) return;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm btn-info text-dark fw-bold shadow-sm me-1 mb-1 ab-btn-abonar';
+        btn.title = 'Abonar el monto que usted elija';
+        btn.innerHTML = '<i class="bi bi-cash-stack"></i> Abonar monto';
+        btn.onclick = () => abAbrirModal(g.id);
+
+        cont.insertBefore(btn, cont.firstChild);
+    });
+}
+
+(function () {
+    if (typeof verDetalleGastosPadre !== 'function' || window.__abDecorado) return;
+    window.__abDecorado = true;
+
+    const verDetalleGastosPadreOriginal = verDetalleGastosPadre;
+
+    verDetalleGastosPadre = function () {
+        verDetalleGastosPadreOriginal.apply(this, arguments);
+        try {
+            abDecorarDetalleGastos();
+        } catch (err) {
+            console.error("No se pudo añadir el botón Abonar monto:", err);
+        }
+    };
+})();
