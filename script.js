@@ -5249,7 +5249,7 @@ function abRenderDetalleGastos(username) {
             ? `<div class="small text-success fw-bold">Abonado: $${abonado.toFixed(2)} de $${valor.toFixed(2)}</div>`
             : '';
 
-        let botones = '';
+        let botones = `<button class="btn btn-sm btn-primary fw-bold shadow-sm me-1 mb-1" onclick="abAbrirEditarDeuda(${g.id})" title="Editar concepto, valor y fecha de esta deuda"><i class="bi bi-pencil-square"></i> Editar</button>`;
         if (esPendiente) {
             botones += `<button class="btn btn-sm btn-info text-dark fw-bold shadow-sm me-1 mb-1 ab-btn-abonar" onclick="abAbrirModal(${g.id})" title="Abonar el monto que usted elija con el saldo del padre"><i class="bi bi-cash-stack"></i> Abonar monto</button>`;
 
@@ -5288,6 +5288,107 @@ function abRenderDetalleGastos(username) {
     abActualizarBotonUnificar(username);
 }
 
+// ---------- Editor de deudas (concepto, valor y fecha) ----------
+function abAsegurarModalEditarDeuda() {
+    if (document.getElementById('modalAbEditarDeuda')) return;
+    document.body.insertAdjacentHTML('beforeend', `
+    <div class="modal fade" id="modalAbEditarDeuda" tabindex="-1">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content rounded-4 border-0 shadow-lg">
+                <div class="modal-header bg-primary text-white rounded-top-4">
+                    <h5 class="modal-title fw-bold"><i class="bi bi-pencil-square me-2"></i>Editar Deuda</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <form id="form-ab-editar-deuda" onsubmit="abGuardarEdicionDeuda(event)">
+                        <input type="hidden" id="abe-id">
+                        <input type="hidden" id="abe-abonado">
+                        <input type="hidden" id="abe-estado">
+                        <label class="form-label fw-bold">Concepto</label>
+                        <input type="text" id="abe-concepto" class="form-control mb-3" maxlength="255" required>
+                        <div class="row g-3 mb-2">
+                            <div class="col-6">
+                                <label class="form-label fw-bold">Valor ($)</label>
+                                <input type="number" step="0.01" min="0.01" id="abe-valor" class="form-control fw-bold text-primary" required>
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label fw-bold">Fecha</label>
+                                <input type="date" id="abe-fecha" class="form-control" required>
+                            </div>
+                        </div>
+                        <div id="abe-nota" class="small text-muted mb-3"></div>
+                        <button type="submit" id="abe-guardar" class="btn btn-primary w-100 fw-bold rounded-pill py-2">
+                            <i class="bi bi-check-circle-fill me-1"></i>Guardar Cambios
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>`);
+}
+
+function abAbrirEditarDeuda(id) {
+    const g = gastosPadres.find(x => String(x.id) === String(id));
+    if (!g) {
+        mostrarAlerta('No se encontró la deuda. Recargue la página.', '❌');
+        return;
+    }
+    abAsegurarModalEditarDeuda();
+    const pagado = g.estado === 'PAGADO';
+    const abonado = pagado ? 0 : parseFloat(g.abonado || 0);
+
+    document.getElementById('abe-id').value = g.id;
+    document.getElementById('abe-abonado').value = abonado;
+    document.getElementById('abe-estado').value = g.estado;
+    document.getElementById('abe-concepto').value = g.concepto || '';
+    document.getElementById('abe-valor').value = abValor(g).toFixed(2);
+    document.getElementById('abe-valor').readOnly = pagado;
+    document.getElementById('abe-fecha').value = normalizarFechaISO(g.fecha);
+
+    let nota = '';
+    if (pagado) nota = 'Esta deuda está pagada: solo puede cambiar concepto y fecha. Para cambiar el valor, primero use "Revertir".';
+    else if (abonado > 0) nota = `Ya tiene $${abonado.toFixed(2)} abonados: el nuevo valor no puede ser menor a ese monto.`;
+    document.getElementById('abe-nota').innerText = nota;
+
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalAbEditarDeuda')).show();
+}
+
+async function abGuardarEdicionDeuda(e) {
+    e.preventDefault();
+    const id = document.getElementById('abe-id').value;
+    const concepto = gpLimpiarTexto(document.getElementById('abe-concepto').value);
+    const valor = parseFloat(document.getElementById('abe-valor').value);
+    const fecha = document.getElementById('abe-fecha').value;
+    const abonado = parseFloat(document.getElementById('abe-abonado').value || 0);
+
+    if (!concepto) { mostrarAlerta('El concepto es obligatorio.', '⚠️'); return; }
+    if (!(valor > 0)) { mostrarAlerta('El valor debe ser mayor a 0.', '⚠️'); return; }
+    if (!fecha) { mostrarAlerta('Indique la fecha.', '⚠️'); return; }
+    if (valor + 0.0001 < abonado) {
+        mostrarAlerta(`El valor no puede ser menor a lo ya abonado ($${abonado.toFixed(2)}).`, '⚠️');
+        return;
+    }
+
+    const g = gastosPadres.find(x => String(x.id) === String(id));
+    const btn = document.getElementById('abe-guardar');
+    btn.disabled = true;
+    try {
+        const r = await gpFetch('PUT', `/gastos/${id}`, { concepto, valor: abR2(valor), fecha });
+        if (!r.ok || !r.data || !r.data.exito) {
+            mostrarAlerta('Error al editar la deuda: ' + ((r.data && r.data.mensaje) || 'Intente nuevamente.'), '❌');
+            return;
+        }
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('modalAbEditarDeuda')).hide();
+        mostrarAlerta('Deuda actualizada correctamente.', '✅');
+        await abRecargarDespuesDeCambio(g ? g.username : null);
+    } catch (err) {
+        console.error(err);
+        mostrarAlerta('Error de conexión al editar la deuda.', '❌');
+    } finally {
+        btn.disabled = false;
+    }
+}
+
 // ---------- Revertir pagos / quitar abonos (el dinero vuelve a la cuenta del padre) ----------
 async function abRecargarDespuesDeCambio(username) {
     const r = await gpFetch('GET', '/datos');
@@ -5296,7 +5397,7 @@ async function abRecargarDespuesDeCambio(username) {
         if (Array.isArray(r.data.pagos)) pagosGlobales = r.data.pagos;
     }
     try { renderizarTodasLasTablasAdmin(); } catch (e) { console.error(e); }
-    try { abRenderDetalleGastos(username); } catch (e) { console.error(e); }
+    try { if (username) abRenderDetalleGastos(username); } catch (e) { console.error(e); }
 }
 
 async function abRevertirRubro(id) {
