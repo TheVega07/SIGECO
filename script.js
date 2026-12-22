@@ -5314,7 +5314,7 @@ async function abRevertirRubro(id) {
         if (txt === null) return;
         monto = parseFloat(String(txt).replace(',', '.'));
         if (!(monto > 0) || monto > abonado + 0.001) {
-            mostrarAlerta('Monto inválido', `Ingrese un valor entre 0.01 y ${abonado.toFixed(2)}.`, 'warning');
+            mostrarAlerta(`Monto inválido. Ingrese un valor entre $0.01 y $${abonado.toFixed(2)}.`, '⚠️');
             return;
         }
     }
@@ -5323,10 +5323,10 @@ async function abRevertirRubro(id) {
     if (monto !== null) body.monto = abR2(monto);
     const r = await gpFetch('POST', '/gastos/revertir', body);
     if (!r.ok || !r.data || !r.data.exito) {
-        mostrarAlerta('No se pudo revertir', (r.data && r.data.mensaje) || 'Error de conexión.', 'error');
+        mostrarAlerta('No se pudo revertir: ' + ((r.data && r.data.mensaje) || 'Error de conexión.'), '❌');
         return;
     }
-    mostrarAlerta('Revertido', `Se devolvieron $${Number(r.data.devuelto).toFixed(2)} a la cuenta del padre. "${g.concepto}" queda con $${Number(r.data.pendiente).toFixed(2)} pendiente.`, 'success');
+    mostrarAlerta(`Se devolvieron $${Number(r.data.devuelto).toFixed(2)} a la cuenta del padre. "${g.concepto}" vuelve a $${Number(r.data.pendiente).toFixed(2)} pendiente.`, '✅');
     await abRecargarDespuesDeCambio(username);
 }
 
@@ -5370,17 +5370,17 @@ async function abUnificarAbonos(username) {
         const txt = prompt(`"${base}": hay ${grupos[base].length} filas separadas que suman $${suma.toFixed(2)}.\n\n¿Cuál es el valor ORIGINAL total de "${base}"?`, suma.toFixed(2));
         if (txt === null) return;
         const v = parseFloat(String(txt).replace(',', '.'));
-        if (!(v > 0)) { mostrarAlerta('Valor inválido', 'Ingrese un valor mayor a 0.', 'warning'); return; }
+        if (!(v > 0)) { mostrarAlerta('Valor inválido. Ingrese un valor mayor a 0.', '⚠️'); return; }
         valores[base] = abR2(v);
     }
     if (!confirm('Se unirán las filas separadas en una sola por rubro. ¿Continuar?')) return;
 
     const r = await gpFetch('POST', '/gastos/unificar', { username, valores });
     if (!r.ok || !r.data || !r.data.exito) {
-        mostrarAlerta('No se pudo unificar', (r.data && r.data.mensaje) || 'Error de conexión.', 'error');
+        mostrarAlerta('No se pudo unificar: ' + ((r.data && r.data.mensaje) || 'Error de conexión.'), '❌');
         return;
     }
-    mostrarAlerta('Listo', 'Las filas se unificaron en una sola por rubro.', 'success');
+    mostrarAlerta('Las filas se unificaron en una sola por rubro.', '✅');
     await abRecargarDespuesDeCambio(username);
 }
 
