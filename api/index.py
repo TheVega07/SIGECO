@@ -330,6 +330,75 @@ def registro_existe(cursor, tabla, columna, valor):
 
 
 # ==========================================
+# ABONOS PARCIALES A RUBROS: COLUMNA "abonado" (BLOQUE AGREGADO)
+# Cada rubro conserva su valor original y acumula en "abonado" lo ya cubierto con el
+# dinero del padre. Pendiente = valor - abonado. Se crea sola si no existe.
+# ==========================================
+_COLUMNA_ABONADO_LISTA = False
+
+
+def asegurar_columna_abonado():
+    global _COLUMNA_ABONADO_LISTA
+    if _COLUMNA_ABONADO_LISTA:
+        return
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor()
+        cursor.execute("SHOW COLUMNS FROM gastos_padres LIKE 'abonado'")
+        if cursor.fetchone() is None:
+            cursor.execute("ALTER TABLE gastos_padres ADD COLUMN abonado DECIMAL(10,2) NOT NULL DEFAULT 0")
+            conexion.commit()
+        _COLUMNA_ABONADO_LISTA = True
+    except Exception as e:
+        logger.warning("No se pudo verificar/crear la columna gastos_padres.abonado: %s", e)
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
+if os.getenv("SKIP_INIT_DB", "false").lower() != "true":
+    asegurar_columna_abonado()
+
+
+def _dec(valor):
+    return Decimal(str(valor if valor is not None else 0)).quantize(Decimal("0.01"))
+
+
+def cargar_estado_padre(cursor, username):
+    """
+    Bloquea y devuelve los rubros del padre (ordenados por fecha) y su saldo a favor:
+    pagos VALIDADOS menos lo ya asignado (rubros PAGADO completos + abonado de los pendientes).
+    """
+    cursor.execute(
+        "SELECT id, concepto, valor, estado, abonado, fecha FROM gastos_padres "
+        "WHERE username = %s ORDER BY fecha ASC, id ASC FOR UPDATE",
+        (username,),
+    )
+    gastos = cursor.fetchall()
+
+    cursor.execute(
+        "SELECT COALESCE(SUM(valor), 0) AS total FROM pagos WHERE usuario = %s AND estado = 'VALIDADO'",
+        (username,),
+    )
+    pagos_validados = _dec(cursor.fetchone()["total"])
+
+    asignado = Decimal("0.00")
+    for g in gastos:
+        if str(g.get("estado") or "").upper() == "PAGADO":
+            asignado += _dec(g["valor"])
+        else:
+            asignado += _dec(g.get("abonado"))
+
+    saldo = pagos_validados - asignado
+    if saldo < 0:
+        saldo = Decimal("0.00")
+    return gastos, saldo
+
+
+# ==========================================
 # AUTENTICACIÓN Y LECTURA DE DATOS
 # ==========================================
 @app.route("/api/login", methods=["POST"])
@@ -461,11 +530,12 @@ def obtener_datos():
 
         # 4. Gastos de padres
         try:
+            asegurar_columna_abonado()
             if es_admin:
-                cursor.execute("SELECT id, username, concepto, valor, estado, fecha FROM gastos_padres")
+                cursor.execute("SELECT id, username, concepto, valor, estado, abonado, fecha FROM gastos_padres")
             else:
                 cursor.execute(
-                    "SELECT id, username, concepto, valor, estado, fecha FROM gastos_padres WHERE username = %s",
+                    "SELECT id, username, concepto, valor, estado, abonado, fecha FROM gastos_padres WHERE username = %s",
                     (username,),
                 )
             resp_data["gastos"] = sanitize_list(cursor.fetchall())
@@ -965,29 +1035,23 @@ def estado_gasto():
             conexion.close()
 
 
-import re as _re
-
-SUFIJOS_ABONO_REGEX = _re.compile(r"(\s*\((?:Saldo Pendiente|Abono Asignado)\))+\s*$", _re.IGNORECASE)
-
-
 @app.route("/api/gastos/abonar", methods=["POST"])
 @requiere_auth(admin_only=True)
 def abonar_gasto_parcial():
     """
     Abono parcial a un rubro con el monto que elija el administrador (bloque agregado).
-    - Si monto == valor pendiente: el rubro queda PAGADO.
-    - Si monto < valor: el rubro se divide en dos filas, todo en una sola transacción:
-        * "<concepto> (Abono Asignado)"  -> PAGADO, por el monto abonado
-        * "<concepto> (Saldo Pendiente)" -> PENDIENTE, por lo que falta (conserva el id original)
-    La suma de ambas filas es igual al valor original, por lo que el total del padre no cambia.
+    No crea filas nuevas: el rubro conserva su valor original y suma el monto a "abonado"
+    (pendiente = valor - abonado). El abono sale del saldo a favor del padre (pagos validados
+    no asignados). Si el monto cubre todo lo pendiente, el rubro queda PAGADO.
     """
+    asegurar_columna_abonado()
+
     data = obtener_json()
     if not data:
         return jsonify({"exito": False, "mensaje": "JSON inválido."}), 400
 
     gasto_id = parse_entero_no_negativo(data.get("id"), permitir_cero=False)
     monto = parse_decimal_no_negativo(data.get("monto"), permitir_cero=False)
-
     if gasto_id is None or monto is None:
         return jsonify({"exito": False, "mensaje": "Rubro y monto (> 0) son obligatorios."}), 400
 
@@ -996,12 +1060,15 @@ def abonar_gasto_parcial():
         conexion = get_db_connection()
         cursor = conexion.cursor(dictionary=True)
 
-        cursor.execute(
-            "SELECT id, username, concepto, valor, estado, fecha FROM gastos_padres WHERE id = %s FOR UPDATE",
-            (gasto_id,),
-        )
-        gasto = cursor.fetchone()
-        if not gasto:
+        cursor.execute("SELECT username FROM gastos_padres WHERE id = %s", (gasto_id,))
+        fila = cursor.fetchone()
+        if not fila:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Rubro no encontrado."}), 404
+
+        gastos, saldo = cargar_estado_padre(cursor, fila["username"])
+        gasto = next((g for g in gastos if g["id"] == gasto_id), None)
+        if gasto is None:
             conexion.rollback()
             return jsonify({"exito": False, "mensaje": "Rubro no encontrado."}), 404
 
@@ -1009,40 +1076,163 @@ def abonar_gasto_parcial():
             conexion.rollback()
             return jsonify({"exito": False, "mensaje": "Este rubro ya está pagado."}), 400
 
-        valor = Decimal(str(gasto["valor"] or 0)).quantize(Decimal("0.01"))
-        if monto > valor:
+        pendiente = _dec(gasto["valor"]) - _dec(gasto.get("abonado"))
+        if pendiente <= 0:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Este rubro no tiene saldo pendiente."}), 400
+
+        if monto > pendiente:
             conexion.rollback()
             return jsonify(
-                {"exito": False, "mensaje": f"El abono no puede superar el valor pendiente (${valor})."}
+                {"exito": False, "mensaje": f"El abono no puede superar lo pendiente (${pendiente})."}
             ), 400
 
-        if monto == valor:
+        if monto > saldo:
+            conexion.rollback()
+            return jsonify(
+                {"exito": False, "mensaje": f"El padre solo tiene ${saldo} de saldo a favor disponible."}
+            ), 400
+
+        if monto == pendiente:
             cursor.execute("UPDATE gastos_padres SET estado = 'PAGADO' WHERE id = %s", (gasto_id,))
-            conexion.commit()
-            return jsonify({"exito": True, "completo": True, "restante": 0.0}), 200
+            completo = True
+        else:
+            cursor.execute("UPDATE gastos_padres SET abonado = abonado + %s WHERE id = %s", (monto, gasto_id))
+            completo = False
 
-        restante = valor - monto
-        base = SUFIJOS_ABONO_REGEX.sub("", str(gasto["concepto"] or "")).strip() or "Rubro"
-
-        concepto_abono = f"{base[:220]} (Abono Asignado)"
-        concepto_restante = f"{base[:220]} (Saldo Pendiente)"
-
-        cursor.execute(
-            "UPDATE gastos_padres SET concepto = %s, valor = %s WHERE id = %s",
-            (concepto_restante, restante, gasto_id),
-        )
-        cursor.execute(
-            "INSERT INTO gastos_padres (username, concepto, valor, estado, fecha) "
-            "VALUES (%s, %s, %s, 'PAGADO', %s)",
-            (gasto["username"], concepto_abono, monto, gasto["fecha"]),
-        )
         conexion.commit()
-        return jsonify({"exito": True, "completo": False, "restante": float(restante)}), 200
+        return (
+            jsonify(
+                {
+                    "exito": True,
+                    "completo": completo,
+                    "pendiente": float(pendiente - monto),
+                    "saldo": float(saldo - monto),
+                }
+            ),
+            200,
+        )
     except Exception:
         if conexion:
             conexion.rollback()
         logger.exception("Error en abonar_gasto_parcial")
         return jsonify({"exito": False, "mensaje": "Error interno al registrar el abono."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
+@app.route("/api/gastos/pagar-seleccion", methods=["POST"])
+@requiere_auth(admin_only=True)
+def pagar_gastos_seleccion():
+    """
+    Paga los rubros seleccionados de UN padre usando solo su saldo a favor (bloque agregado).
+    Va de la fecha más antigua a la más nueva: paga completos los que alcance y, si el dinero no
+    alcanza para el siguiente, abona lo que quede a esa deuda e informa cuánto falta.
+    Todo ocurre en una sola transacción.
+    """
+    asegurar_columna_abonado()
+
+    data = obtener_json()
+    if not data:
+        return jsonify({"exito": False, "mensaje": "JSON inválido."}), 400
+
+    ids_raw = data.get("ids")
+    if not isinstance(ids_raw, list) or not ids_raw or len(ids_raw) > 500:
+        return jsonify({"exito": False, "mensaje": "Seleccione entre 1 y 500 rubros."}), 400
+
+    ids = []
+    for valor in ids_raw:
+        gasto_id = parse_entero_no_negativo(valor, permitir_cero=False)
+        if gasto_id is None:
+            return jsonify({"exito": False, "mensaje": "Lista de rubros inválida."}), 400
+        ids.append(gasto_id)
+    ids_set = set(ids)
+
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor(dictionary=True)
+
+        placeholders = ", ".join(["%s"] * len(ids_set))
+        cursor.execute(
+            f"SELECT DISTINCT username FROM gastos_padres WHERE id IN ({placeholders})",
+            tuple(ids_set),
+        )
+        usuarios = [row["username"] for row in cursor.fetchall()]
+        if not usuarios:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Rubros no encontrados."}), 404
+        if len(usuarios) > 1:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Los rubros deben ser de un mismo padre."}), 400
+
+        gastos, saldo = cargar_estado_padre(cursor, usuarios[0])
+        seleccion = [
+            g for g in gastos
+            if g["id"] in ids_set and str(g.get("estado") or "").upper() == "PENDIENTE"
+        ]
+        if not seleccion:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Los rubros seleccionados ya están pagados."}), 400
+
+        disponible = saldo
+        pagados, parcial, sin_fondos = [], None, []
+        total_pagado = Decimal("0.00")
+
+        for g in seleccion:
+            pendiente = _dec(g["valor"]) - _dec(g.get("abonado"))
+
+            if pendiente <= 0:
+                cursor.execute("UPDATE gastos_padres SET estado = 'PAGADO' WHERE id = %s", (g["id"],))
+                pagados.append({"id": g["id"], "concepto": g["concepto"], "monto": 0.0})
+            elif disponible >= pendiente:
+                cursor.execute("UPDATE gastos_padres SET estado = 'PAGADO' WHERE id = %s", (g["id"],))
+                disponible -= pendiente
+                total_pagado += pendiente
+                pagados.append({"id": g["id"], "concepto": g["concepto"], "monto": float(pendiente)})
+            elif disponible > 0:
+                cursor.execute(
+                    "UPDATE gastos_padres SET abonado = abonado + %s WHERE id = %s", (disponible, g["id"])
+                )
+                parcial = {
+                    "id": g["id"],
+                    "concepto": g["concepto"],
+                    "abonado": float(disponible),
+                    "faltan": float(pendiente - disponible),
+                }
+                total_pagado += disponible
+                disponible = Decimal("0.00")
+            else:
+                sin_fondos.append({"id": g["id"], "concepto": g["concepto"], "faltan": float(pendiente)})
+
+        conexion.commit()
+
+        faltan_total = sum(Decimal(str(x["faltan"])) for x in sin_fondos)
+        if parcial:
+            faltan_total += Decimal(str(parcial["faltan"]))
+
+        return (
+            jsonify(
+                {
+                    "exito": True,
+                    "pagados": pagados,
+                    "parcial": parcial,
+                    "sin_fondos": sin_fondos,
+                    "total_aplicado": float(total_pagado),
+                    "faltan_total": float(faltan_total),
+                    "saldo_restante": float(disponible),
+                }
+            ),
+            200,
+        )
+    except Exception:
+        if conexion:
+            conexion.rollback()
+        logger.exception("Error en pagar_gastos_seleccion")
+        return jsonify({"exito": False, "mensaje": "Error interno al pagar los rubros."}), 500
     finally:
         if cursor:
             cursor.close()
