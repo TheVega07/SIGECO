@@ -1414,6 +1414,85 @@ def pagar_gastos_seleccion():
             conexion.close()
 
 
+@app.route("/api/gastos/<int:id>", methods=["PUT"])
+@requiere_auth(admin_only=True)
+def editar_gasto(id):
+    """
+    Edita concepto, valor y fecha de una deuda (bloque agregado).
+    - Pendiente: el nuevo valor no puede ser menor a lo ya abonado; si lo iguala, queda PAGADO.
+    - Pagado: se puede cambiar concepto y fecha; para cambiar el valor primero hay que revertir el pago.
+    """
+    asegurar_columna_abonado()
+
+    data = obtener_json()
+    if not data:
+        return jsonify({"exito": False, "mensaje": "JSON inválido."}), 400
+
+    concepto = str(data.get("concepto", "")).strip()
+    valor = parse_decimal_no_negativo(data.get("valor"), permitir_cero=False)
+    fecha = str(data.get("fecha", "")).strip()
+
+    if not concepto or valor is None:
+        return jsonify({"exito": False, "mensaje": "Concepto y valor (> 0) son obligatorios."}), 400
+    if len(concepto) > 255:
+        return jsonify({"exito": False, "mensaje": "El concepto no puede superar 255 caracteres."}), 400
+    try:
+        fecha_ok = datetime.date.fromisoformat(fecha)
+    except ValueError:
+        return jsonify({"exito": False, "mensaje": "Fecha inválida (use AAAA-MM-DD)."}), 400
+
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor(dictionary=True)
+        cursor.execute(
+            "SELECT id, valor, estado, abonado FROM gastos_padres WHERE id = %s FOR UPDATE", (id,)
+        )
+        gasto = cursor.fetchone()
+        if not gasto:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Deuda no encontrada."}), 404
+
+        estado = str(gasto.get("estado") or "").upper()
+        abonado = _dec(gasto.get("abonado"))
+        valor_actual = _dec(gasto["valor"])
+
+        if estado == "PAGADO":
+            if valor != valor_actual:
+                conexion.rollback()
+                return jsonify(
+                    {"exito": False, "mensaje": "Esta deuda ya está pagada. Reviértala primero para cambiar su valor."}
+                ), 400
+            nuevo_estado, nuevo_abonado = "PAGADO", Decimal("0")
+        else:
+            if valor < abonado:
+                conexion.rollback()
+                return jsonify(
+                    {"exito": False, "mensaje": f"Ya hay ${abonado} abonados; el valor no puede ser menor. Quite el abono primero."}
+                ), 400
+            if valor == abonado:
+                nuevo_estado, nuevo_abonado = "PAGADO", Decimal("0")
+            else:
+                nuevo_estado, nuevo_abonado = "PENDIENTE", abonado
+
+        cursor.execute(
+            "UPDATE gastos_padres SET concepto = %s, valor = %s, fecha = %s, estado = %s, abonado = %s WHERE id = %s",
+            (concepto, valor, fecha_ok.isoformat(), nuevo_estado, nuevo_abonado, id),
+        )
+        conexion.commit()
+        return jsonify({"exito": True, "estado": nuevo_estado}), 200
+    except Exception:
+        if conexion:
+            conexion.rollback()
+        logger.exception("Error en editar_gasto")
+        return jsonify({"exito": False, "mensaje": "Error interno al editar la deuda."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
 @app.route("/api/gastos/<int:id>", methods=["DELETE"])
 @requiere_auth(admin_only=True)
 def eliminar_gasto(id):
