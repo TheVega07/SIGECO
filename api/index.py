@@ -1124,6 +1124,180 @@ def abonar_gasto_parcial():
             conexion.close()
 
 
+import re as _re
+
+SUFIJOS_ABONO_REGEX = _re.compile(r"(\s*\((?:Saldo Pendiente|Abono Asignado)\))+\s*$", _re.IGNORECASE)
+
+
+@app.route("/api/gastos/revertir", methods=["POST"])
+@requiere_auth(admin_only=True)
+def revertir_gasto_abono():
+    """
+    Deshace un pago o un abono (bloque agregado). El dinero vuelve al saldo a favor del padre
+    y el rubro recupera su valor completo:
+      - PAGADO  -> PENDIENTE con abonado = 0 (todo el valor vuelve a la cuenta).
+      - PENDIENTE con abonado > 0 -> resta "monto" (o todo lo abonado si no se indica).
+    """
+    asegurar_columna_abonado()
+
+    data = obtener_json()
+    if not data:
+        return jsonify({"exito": False, "mensaje": "JSON inválido."}), 400
+
+    gasto_id = parse_entero_no_negativo(data.get("id"), permitir_cero=False)
+    if gasto_id is None:
+        return jsonify({"exito": False, "mensaje": "Rubro inválido."}), 400
+
+    monto = None
+    if data.get("monto") not in (None, ""):
+        monto = parse_decimal_no_negativo(data.get("monto"), permitir_cero=False)
+        if monto is None:
+            return jsonify({"exito": False, "mensaje": "Monto inválido."}), 400
+
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor(dictionary=True)
+
+        cursor.execute("SELECT username FROM gastos_padres WHERE id = %s", (gasto_id,))
+        fila = cursor.fetchone()
+        if not fila:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Rubro no encontrado."}), 404
+
+        gastos, _saldo = cargar_estado_padre(cursor, fila["username"])
+        gasto = next((x for x in gastos if x["id"] == gasto_id), None)
+        if gasto is None:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Rubro no encontrado."}), 404
+
+        valor = _dec(gasto["valor"])
+        abonado = _dec(gasto.get("abonado"))
+        estado = str(gasto.get("estado") or "").upper()
+
+        if estado == "PAGADO":
+            devuelto = valor
+            cursor.execute(
+                "UPDATE gastos_padres SET estado = 'PENDIENTE', abonado = 0 WHERE id = %s", (gasto_id,)
+            )
+            pendiente = valor
+        elif abonado > 0:
+            devuelto = abonado if monto is None else monto
+            if devuelto > abonado:
+                conexion.rollback()
+                return jsonify(
+                    {"exito": False, "mensaje": f"Solo hay ${abonado} abonados en este rubro."}
+                ), 400
+            cursor.execute(
+                "UPDATE gastos_padres SET abonado = abonado - %s WHERE id = %s", (devuelto, gasto_id)
+            )
+            pendiente = valor - (abonado - devuelto)
+        else:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "Este rubro no tiene pagos ni abonos que revertir."}), 400
+
+        conexion.commit()
+        return jsonify({"exito": True, "devuelto": float(devuelto), "pendiente": float(pendiente)}), 200
+    except Exception:
+        if conexion:
+            conexion.rollback()
+        logger.exception("Error en revertir_gasto_abono")
+        return jsonify({"exito": False, "mensaje": "Error interno al revertir."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
+@app.route("/api/gastos/unificar", methods=["POST"])
+@requiere_auth(admin_only=True)
+def unificar_gastos_abono():
+    """
+    Une las filas antiguas "X (Saldo Pendiente)" / "X (Abono Asignado)" de un padre en una sola
+    fila "X" (bloque agregado). El total puede indicarse en valores[X]; por defecto es la suma.
+    Lo ya pagado/abonado queda como "abonado" de la fila unificada.
+    """
+    asegurar_columna_abonado()
+
+    data = obtener_json()
+    if not data:
+        return jsonify({"exito": False, "mensaje": "JSON inválido."}), 400
+
+    username = str(data.get("username") or "").strip()
+    valores = data.get("valores") if isinstance(data.get("valores"), dict) else {}
+    if not username:
+        return jsonify({"exito": False, "mensaje": "Padre inválido."}), 400
+
+    conexion, cursor = None, None
+    try:
+        conexion = get_db_connection()
+        cursor = conexion.cursor(dictionary=True)
+
+        gastos, _saldo = cargar_estado_padre(cursor, username)
+
+        grupos = {}
+        for gs in gastos:
+            concepto = str(gs.get("concepto") or "")
+            if SUFIJOS_ABONO_REGEX.search(concepto):
+                base = SUFIJOS_ABONO_REGEX.sub("", concepto).strip()
+                grupos.setdefault(base, []).append(gs)
+
+        unificados = 0
+        for base, filas in grupos.items():
+            if len(filas) < 2:
+                continue
+            filas.sort(key=lambda x: (str(x.get("fecha") or ""), x["id"]))
+            aplicado = sum(
+                (_dec(x["valor"]) if str(x.get("estado") or "").upper() == "PAGADO" else _dec(x.get("abonado")))
+                for x in filas
+            )
+            total = sum((_dec(x["valor"]) for x in filas), Decimal("0"))
+            if base in valores:
+                try:
+                    total_pedido = Decimal(str(valores[base]))
+                except (InvalidOperation, ValueError):
+                    conexion.rollback()
+                    return jsonify({"exito": False, "mensaje": f"Total inválido para {base}."}), 400
+                if total_pedido <= 0 or total_pedido < aplicado:
+                    conexion.rollback()
+                    return jsonify(
+                        {"exito": False, "mensaje": f"El total de {base} debe ser mayor a 0 y al menos ${aplicado} (ya aplicado)."}
+                    ), 400
+                total = total_pedido
+
+            if aplicado >= total:
+                estado, abonado = "PAGADO", Decimal("0")
+            else:
+                estado, abonado = "PENDIENTE", aplicado
+
+            principal = filas[0]
+            cursor.execute(
+                "UPDATE gastos_padres SET concepto = %s, valor = %s, estado = %s, abonado = %s WHERE id = %s",
+                (base, total, estado, abonado, principal["id"]),
+            )
+            for otra in filas[1:]:
+                cursor.execute("DELETE FROM gastos_padres WHERE id = %s", (otra["id"],))
+            unificados += 1
+
+        if unificados == 0:
+            conexion.rollback()
+            return jsonify({"exito": False, "mensaje": "No hay filas de abonos antiguos para unificar."}), 400
+
+        conexion.commit()
+        return jsonify({"exito": True, "unificados": unificados}), 200
+    except Exception:
+        if conexion:
+            conexion.rollback()
+        logger.exception("Error en unificar_gastos_abono")
+        return jsonify({"exito": False, "mensaje": "Error interno al unificar."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conexion:
+            conexion.close()
+
+
 @app.route("/api/gastos/pagar-seleccion", methods=["POST"])
 @requiere_auth(admin_only=True)
 def pagar_gastos_seleccion():
