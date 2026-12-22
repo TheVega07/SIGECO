@@ -5260,8 +5260,11 @@ function abRenderDetalleGastos(username) {
             }
 
             botones += `<button class="btn btn-sm btn-outline-success shadow-sm me-1 mb-1" onclick="cambiarEstadoGastoAdmin(${g.id}, 'PAGADO')" title="Forzar pago sin descontar saldo (Manual)"><i class="bi bi-check-lg"></i></button>`;
+            if (abonado > 0) {
+                botones += `<button class="btn btn-sm btn-warning fw-bold shadow-sm me-1 mb-1" onclick="abRevertirRubro(${g.id})" title="Devolver el abono a la cuenta del padre"><i class="bi bi-arrow-counterclockwise"></i> Quitar abono</button>`;
+            }
         } else {
-            botones += `<button class="btn btn-sm btn-warning fw-bold shadow-sm me-1 mb-1" onclick="cambiarEstadoGastoAdmin(${g.id}, 'PENDIENTE')" title="Revertir este pago"><i class="bi bi-arrow-counterclockwise"></i> Revertir</button>`;
+            botones += `<button class="btn btn-sm btn-warning fw-bold shadow-sm me-1 mb-1" onclick="abRevertirRubro(${g.id})" title="Revertir este pago: el dinero vuelve a la cuenta del padre y el rubro recupera su valor completo"><i class="bi bi-arrow-counterclockwise"></i> Revertir</button>`;
         }
 
         html += `
@@ -5282,6 +5285,103 @@ function abRenderDetalleGastos(username) {
     });
 
     tbody.innerHTML = html;
+    abActualizarBotonUnificar(username);
+}
+
+// ---------- Revertir pagos / quitar abonos (el dinero vuelve a la cuenta del padre) ----------
+async function abRecargarDespuesDeCambio(username) {
+    const r = await gpFetch('GET', '/datos');
+    if (r.ok && r.data) {
+        if (Array.isArray(r.data.gastos)) gastosPadres = r.data.gastos;
+        if (Array.isArray(r.data.pagos)) pagosGlobales = r.data.pagos;
+    }
+    try { renderizarTodasLasTablasAdmin(); } catch (e) { console.error(e); }
+    try { abRenderDetalleGastos(username); } catch (e) { console.error(e); }
+}
+
+async function abRevertirRubro(id) {
+    const g = gastosPadres.find(x => String(x.id) === String(id));
+    if (!g) return;
+    const username = g.username;
+    const valor = abValor(g);
+    let monto = null;
+
+    if (g.estado === 'PAGADO') {
+        if (!confirm(`¿Revertir este pago?\n\nSe devolverán $${valor.toFixed(2)} a la cuenta del padre y "${g.concepto}" volverá a quedar en $${valor.toFixed(2)} pendiente.`)) return;
+    } else {
+        const abonado = parseFloat(g.abonado || 0);
+        const txt = prompt(`Abonado actualmente: $${abonado.toFixed(2)}\n¿Cuánto desea devolver a la cuenta del padre?`, abonado.toFixed(2));
+        if (txt === null) return;
+        monto = parseFloat(String(txt).replace(',', '.'));
+        if (!(monto > 0) || monto > abonado + 0.001) {
+            mostrarAlerta('Monto inválido', `Ingrese un valor entre 0.01 y ${abonado.toFixed(2)}.`, 'warning');
+            return;
+        }
+    }
+
+    const body = { id: g.id };
+    if (monto !== null) body.monto = abR2(monto);
+    const r = await gpFetch('POST', '/gastos/revertir', body);
+    if (!r.ok || !r.data || !r.data.exito) {
+        mostrarAlerta('No se pudo revertir', (r.data && r.data.mensaje) || 'Error de conexión.', 'error');
+        return;
+    }
+    mostrarAlerta('Revertido', `Se devolvieron $${Number(r.data.devuelto).toFixed(2)} a la cuenta del padre. "${g.concepto}" queda con $${Number(r.data.pendiente).toFixed(2)} pendiente.`, 'success');
+    await abRecargarDespuesDeCambio(username);
+}
+
+// ---------- Unir filas antiguas "(Saldo Pendiente)" / "(Abono Asignado)" ----------
+const AB_SUFIJOS_REGEX = /(\s*\((?:Saldo Pendiente|Abono Asignado)\))+\s*$/i;
+
+function abGruposLegacy(username) {
+    const grupos = {};
+    gastosPadres
+        .filter(g => String(g.username) === String(username) && AB_SUFIJOS_REGEX.test(String(g.concepto || '')))
+        .forEach(g => {
+            const base = String(g.concepto).replace(AB_SUFIJOS_REGEX, '').trim();
+            (grupos[base] = grupos[base] || []).push(g);
+        });
+    Object.keys(grupos).forEach(k => { if (grupos[k].length < 2) delete grupos[k]; });
+    return grupos;
+}
+
+function abActualizarBotonUnificar(username) {
+    const previo = document.getElementById('btn-unificar-abonos');
+    if (previo) previo.remove();
+    if (Object.keys(abGruposLegacy(username)).length === 0) return;
+
+    const ref = document.getElementById('btn-pagar-seleccionados');
+    const cont = ref ? ref.parentElement : document.getElementById('titulo-detalle-gastos-padre');
+    if (!cont) return;
+    const btn = document.createElement('button');
+    btn.id = 'btn-unificar-abonos';
+    btn.type = 'button';
+    btn.className = 'btn btn-sm btn-outline-primary fw-bold shadow-sm ms-2';
+    btn.innerHTML = '<i class="bi bi-intersect"></i> Unificar abonos anteriores';
+    btn.onclick = () => abUnificarAbonos(username);
+    if (ref) ref.insertAdjacentElement('afterend', btn); else cont.appendChild(btn);
+}
+
+async function abUnificarAbonos(username) {
+    const grupos = abGruposLegacy(username);
+    const valores = {};
+    for (const base of Object.keys(grupos)) {
+        const suma = grupos[base].reduce((t, g) => t + abValor(g), 0);
+        const txt = prompt(`"${base}": hay ${grupos[base].length} filas separadas que suman $${suma.toFixed(2)}.\n\n¿Cuál es el valor ORIGINAL total de "${base}"?`, suma.toFixed(2));
+        if (txt === null) return;
+        const v = parseFloat(String(txt).replace(',', '.'));
+        if (!(v > 0)) { mostrarAlerta('Valor inválido', 'Ingrese un valor mayor a 0.', 'warning'); return; }
+        valores[base] = abR2(v);
+    }
+    if (!confirm('Se unirán las filas separadas en una sola por rubro. ¿Continuar?')) return;
+
+    const r = await gpFetch('POST', '/gastos/unificar', { username, valores });
+    if (!r.ok || !r.data || !r.data.exito) {
+        mostrarAlerta('No se pudo unificar', (r.data && r.data.mensaje) || 'Error de conexión.', 'error');
+        return;
+    }
+    mostrarAlerta('Listo', 'Las filas se unificaron en una sola por rubro.', 'success');
+    await abRecargarDespuesDeCambio(username);
 }
 
 (function () {
